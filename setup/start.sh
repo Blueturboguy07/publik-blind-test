@@ -100,7 +100,7 @@ tunnel_ssh() {  # tunnel_ssh NAME ADDRESS-PATTERN SSH-ARGUMENTS...
     esac
     for i in $(seq 1 40); do
       URL="$(cat "$OUT/tunnel.log" "$OUT/tunnel.out" 2>/dev/null | tr -d '\r' | grep -Eo "$re" | head -1)"
-      [ -n "$URL" ] && break
+      [ -n "$URL" ] && { URL="https://${URL#https://}"; break; }
       sleep 1
     done
     if [ -n "$URL" ]; then
@@ -117,8 +117,8 @@ SSHO="-o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountM
 for PROVIDER in ${TUNNEL_ORDER:-cloudflare localhostrun pinggy}; do
   case "$PROVIDER" in
     cloudflare)   tunnel_cf && break ;;
-    localhostrun) tunnel_ssh localhostrun 'https://[a-z0-9]+\.lhr\.life' $SSHO -R 80:127.0.0.1:8765 nokey@localhost.run && break ;;
-    pinggy)       tunnel_ssh pinggy 'https://[a-z0-9-]+\.[a-z0-9]+\.free\.pinggy\.[a-z]+' $SSHO -p 443 -R0:127.0.0.1:8765 free.pinggy.io && break ;;
+    localhostrun) tunnel_ssh localhostrun '[a-z0-9]+(\.app)?\.lhr\.life' $SSHO -R 80:127.0.0.1:8765 nokey@localhost.run && break ;;
+    pinggy)       tunnel_ssh pinggy 'https://[a-z0-9]+-[0-9]+-[0-9]+-[0-9]+-[0-9]+\.[a-z0-9.-]*pinggy[a-z0-9.-]*' $SSHO -p 443 -R0:127.0.0.1:8765 free.pinggy.io && break ;;
   esac
   URL=""
 done
