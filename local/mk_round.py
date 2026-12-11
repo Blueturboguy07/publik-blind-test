@@ -96,8 +96,16 @@ You try {tries} times when something fails. Then you would stop (see "When you a
 """
 
 
+SHORT_VIDEO = "https://github.com/Blueturboguy07/publik-blind-test/releases/download/fixtures-1/talk-6min.mp4"
+OPT = {"video": None}
+
+
 def make(round_, app, os_key, persona, stamp):
-    a, o, p = APPS[app], OS[os_key], PERSONA[persona]
+    a, o, p = dict(APPS[app]), OS[os_key], PERSONA[persona]
+    if OPT["video"] == "short" and a.get("video"):
+        # A cloud machine has no graphics chip: a 20-minute video needs more time than one session has.
+        a["have"] = a["have"].replace("(20 minutes,", "(6 minutes,")
+        a["want"] = a["want"].replace("a 20-minute talk", "a 6-minute piece of a talk")
     acc = ACC[p["account"]]
     out = []
     for suffix in ("", "-retry"):
@@ -105,8 +113,10 @@ def make(round_, app, os_key, persona, stamp):
         d = os.path.join(ROOT, "runs", round_, sid)
         os.makedirs(d, exist_ok=True)
         s = {"session_id": sid, "repo": "Blueturboguy07/publik-blind-test", "runner": o["runner"], "start_url": "https://publikhq.com/" + app,
-             "machine_minutes": 88, "minutes_budget": 70, "max_steps": 110, "audio": "yes", "video_url": VIDEO if a.get("video") else "",
+             "machine_minutes": 88, "minutes_budget": 70, "max_steps": 110, "audio": "yes", "video_url": (SHORT_VIDEO if OPT["video"] == "short" else VIDEO) if a.get("video") else "",
              "app": app, "os": os_key, "persona": persona, "account": p["account"]}
+        if a.get("video") and os_key.startswith("mac") and OPT["video"] == "short":
+            s["gh_api"] = "yes"  # see setup.sh: the shared address of a cloud Mac is always over GitHub's no-token limit
         if not os.path.exists(os.path.join(d, "session.json")):
             json.dump(s, open(os.path.join(d, "session.json"), "w"), indent=1)
         who = p["who"] + (LINUX_NOTE if os_key.startswith("linux") else "")
@@ -126,6 +136,7 @@ if __name__ == "__main__":
         k, v = kv.split("=", 1)
         if k == "only": only = v.split(",")
         if k == "cells": cells = [tuple(c.split(":")) for c in v.split(",")]
+        if k == "video": OPT["video"] = v
     stamp = time.strftime("%m%d%H%M")
     plan = []
     if cells:

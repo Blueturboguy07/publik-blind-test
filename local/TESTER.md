@@ -49,6 +49,11 @@ Actions:
 - `password`: types this computer's own login password (not your publik password).
 - `note <kind> <0-3> "text"`: writes a note about the screen that you saw last. Put it first in the command,
   before the next actions: `note confusion 1 "The big button says X. I expected Y. (0012.jpg)" then click 400 300 then wait 3`.
+- Your shell changes a `$` inside double quotes (`"$0.00"` becomes other text). When your words have a `$`, a
+  backtick or a `!`, put them in single quotes: `note confusion 1 'It says $0.00 left.'` and `type 'pa$$word'`.
+- On a Mac, `key delete` is the Delete key of a Mac keyboard (it deletes to the left; `key cmd+delete` moves a
+  selected file to the Trash).
+- A long wait can take more than one answer from the test computer. `bt` waits for you; the actions run one time only.
 
 Save steps. When you are sure, join actions: `click 400 300 then type "hello" then key enter`.
 After a click that starts something slow, add `then wait 5`.

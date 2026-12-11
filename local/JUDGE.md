@@ -51,6 +51,16 @@ You may read only the files in the session folder. Do not read source code. Do n
 - On Windows, an app can keep its window out of screenshots ("hidden from screen share"). `facts.txt` has a line
   "capture protection" when the harness made such a window visible for the test camera. Before that moment, the window
   can be on the screen but not in the screenshots.
+- On the Mac, cue runs with its own switch `CUE_NO_PROTECT=1` (see `facts.txt`), so the test camera sees cue's
+  window. For any other Mac app that hides a window, `facts.txt` has a "capture protection" line with a time: the
+  app stood still for 10 to 60 seconds at that time while the harness made the window visible. That pause is a
+  set-up effect.
+- When `facts.txt` has a "github api" line, apps on that Mac had a GitHub token. An error "HTTP Error 403: rate
+  limit exceeded" from GitHub cannot show in that session. In a session without that line, this error on first use
+  comes from the shared network address of the cloud machine; a person on a shared network (campus, office, VPN)
+  can meet it too, so give it the verdict `human_plausible`, not `setup`.
+- "Too many attempts" at "Link this device" can come from the shared test account (many sessions link at one time).
+- All Windows test computers have the same computer name.
 - The tester cannot use Google, GitHub or Apple sign-in, cannot read email and has no payment card.
 - Linux runs the Xfce desktop on a virtual display. There is no graphics card on any machine.
 - A window about "Python", "GitHub", "runner" or "cloudflared" belongs to the test harness.

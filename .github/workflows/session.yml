@@ -27,6 +27,9 @@ on:
       tunnel:
         description: Tunnel providers to try, in order
         default: 'cloudflare pinggy localhostrun'
+      gh_api:
+        description: Give apps on the Mac this run's read-only GitHub token for GitHub API calls (yes or no)
+        default: 'no'
 
 permissions:
   contents: read
@@ -54,6 +57,11 @@ jobs:
         uses: LABSN/sound-ci-helpers@v1.0.5
       - name: Machine setup
         shell: bash
+        env:
+          # Cloud runners share network addresses, and GitHub's API limit without a token (60 calls an hour for
+          # one address) is always used up there. An app that asks the GitHub API on first use then fails in a
+          # way that a home network does not show. Read-only token of this public repository; it ends with the run.
+          GH_API_TOKEN: ${{ inputs.gh_api == 'yes' && github.token || '' }}
         run: bash setup/setup.sh
       - name: Screen bridge and tunnel
         shell: bash

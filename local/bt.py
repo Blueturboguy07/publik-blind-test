@@ -54,7 +54,9 @@ def http(s, method, path, body=None, role="agent", timeout=240, raw=False, tries
     too early stays "unknown" in the system resolver for a long time, and that must not lose a session."""
     data = json.dumps(body).encode() if body is not None else None
     last = None
-    for i in range(tries):
+    i, pending_until = 0, time.time() + 900
+    while i < tries:
+        i += 1
         for doh in (True, False):
             cmd = ["curl", "-sS", "-m", str(int(timeout)), "-X", method, "-H", "Authorization: Bearer " + token(s, role),
                    "-H", "User-Agent: blind-test/1", "-o", "-", "-w", "\n%{http_code}"]
@@ -70,12 +72,18 @@ def http(s, method, path, body=None, role="agent", timeout=240, raw=False, tries
             code = int(code or 0)
             if code == 200:
                 return out if raw else json.loads(out)
+            if code == 202 and time.time() < pending_until:
+                # The machine still runs this request (a long wait). Ask again with the same id: it runs only once.
+                i -= 1
+                last = "still running"
+                break
             txt = out[:300].decode("utf-8", "replace")
             if code in (401, 403, 404, 409):
                 raise SystemExit("machine answered %d: %s" % (code, txt))
             last = "%d %s" % (code, txt)
             break
-        time.sleep(3 + 4 * i)
+        if last != "still running":
+            time.sleep(3 + 4 * (i - 1))
     raise SystemExit("NO ANSWER from the test machine after %d tries (%s). If this repeats, the machine is gone: write your notes and stop." % (tries, last))
 
 
@@ -127,6 +135,8 @@ def cmd_start(d):
             args += ["-f", "video_url=" + s["video_url"]]
         if s.get("tunnel"):
             args += ["-f", "tunnel=" + s["tunnel"]]
+        if s.get("gh_api"):
+            args += ["-f", "gh_api=" + s["gh_api"]]
         gh(*args)
         s["dispatched_at"] = time.time()
         save(d, s)

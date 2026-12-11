@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tarfile
 import threading
+import uuid
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -183,6 +184,8 @@ def unprotect_windows():
     """Windows only. An app can keep its window out of every screenshot (display affinity). A person at the screen
     sees that window; the test camera does not. This sets the affinity of such a window back to normal, from inside
     the app's own process, so that the camera sees what a person sees. It changes nothing else in the app."""
+    if SYS == "Darwin":
+        return unprotect_windows_mac()
     if SYS != "Windows":
         return
     import ctypes
@@ -252,6 +255,70 @@ def unprotect_windows():
             k32.CloseHandle(h)
 
 
+MAC_FIX = ('expr -l c -- (void)((void*(*)(void*,void*,void*,long))objc_msgSend)(((void*(*)(void*,void*))objc_msgSend)('
+           '((void*(*)(void*,void*))objc_msgSend)((void*)objc_getClass("NSApplication"), (void*)sel_registerName("sharedApplication")), '
+           '(void*)sel_registerName("windows")), (void*)sel_registerName("makeObjectsPerformSelector:withObject:"), '
+           '(void*)sel_registerName("setSharingType:"), 1L)')
+
+
+def unprotect_windows_mac():
+    """macOS. A window with sharing type "none" is in no screenshot, but a person at the screen sees it. The window
+    list tells which windows do this. For such an app, the debugger sets the sharing type of its windows back to
+    normal, one call inside the app. The app stands still while the debugger is attached (10 to 60 s), so this runs
+    a few times for one app at most, and facts.txt says when it ran. cue has its own switch (see setup.sh) and
+    does not need this."""
+    import Quartz
+    now = time.time()
+    todo = {}
+    for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionAll, Quartz.kCGNullWindowID) or []:
+        if int(w.get("kCGWindowSharingState", 1)) != 0:
+            continue
+        pid = int(w.get("kCGWindowOwnerPID", 0))
+        if pid > 1 and pid != os.getpid():
+            todo[pid] = str(w.get("kCGWindowOwnerName", ""))
+    if todo and not MAC_BUSY.is_set():
+        MAC_BUSY.set()  # the frames go on while the debugger works
+        threading.Thread(target=mac_fix_worker, args=(todo, now), daemon=True).start()
+
+
+MAC_BUSY = threading.Event()
+
+
+def mac_fix_worker(todo, now):
+    try:
+        mac_fix(todo, now)
+    except Exception as e:
+        log("helper_error", error=str(e)[:200])
+    finally:
+        MAC_BUSY.clear()
+
+
+def mac_fix(todo, now):
+    for pid, owner in todo.items():
+        st = UNPROTECTED.setdefault(pid, {"tries": 0, "last": 0.0})
+        if st["tries"] >= 4 or now - st["last"] < 45:
+            continue
+        exe = subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+        if not exe or exe.startswith(("/System/", "/usr/", "/sbin/", "/bin/", "/Library/Apple/")):
+            st["tries"] = 99  # a part of macOS itself: leave it alone
+            continue
+        st["tries"] += 1
+        st["last"] = now
+        t0 = time.time()
+        try:
+            p = subprocess.run(["sudo", "-n", "lldb", "--no-lldbinit", "--batch", "-p", str(pid), "-o", MAC_FIX, "-o", "detach", "-o", "quit"],
+                               capture_output=True, text=True, timeout=150)
+            out = (p.stdout + p.stderr)[-300:]
+        except Exception as e:
+            out = "failed: %s" % str(e)[:200]
+        st["last"] = time.time()
+        log("unprotect", pid=pid, owner=owner, seconds=round(time.time() - t0, 1), out=out)
+        with open(os.path.join(OUT, "facts.txt"), "a") as f:
+            f.write("capture protection: a window of %s (process %d) keeps itself out of screenshots; the harness made it visible to the "
+                    "test camera at %d s. The app stood still for %d s while the harness did this (a set-up effect, not an app fault).\n"
+                    % (owner, pid, int(t0 - T0), int(time.time() - t0)))
+
+
 # ---------------------------------------------------------------- input
 KEYS = {
     "cmd": "command", "command": "command", "ctrl": "ctrl", "control": "ctrl", "alt": "alt", "option": "option",
@@ -272,6 +339,50 @@ def keyname(k):
     return k
 
 
+MAC_MODS = {"command": (0x37, 1 << 20), "shift": (0x38, 1 << 17), "option": (0x3A, 1 << 19), "alt": (0x3A, 1 << 19),
+            "ctrl": (0x3B, 1 << 18)}
+
+
+def mac_keys(keys, during=None):
+    """Presses keys together on the Mac, then lets go in reverse order. Each event carries exactly the modifier
+    keys that are down. pyautogui lets the system guess them, and macOS then sees a Globe (fn) press now and then:
+    the Emoji picker or Dictation opens, and Spotlight and Force Quit do not."""
+    import Quartz
+    from pyautogui import _pyautogui_osx as osx
+    src = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStateHIDSystemState)
+    flags, down = 0, []
+
+    def post(code, is_down):
+        e = Quartz.CGEventCreateKeyboardEvent(src, code, is_down)
+        Quartz.CGEventSetFlags(e, flags)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, e)
+        time.sleep(0.05)
+
+    try:
+        for k in keys:
+            k = "command" if k == "win" else k
+            if k in MAC_MODS:
+                code, mask = MAC_MODS[k]
+                flags |= mask
+            else:
+                # The Delete key of a Mac keyboard deletes to the left (Cmd+Delete = Move to Trash).
+                k2 = {"delete": "backspace", "forwarddelete": "delete"}.get(k, k)
+                code = osx.keyboardMapping.get(k2)
+                if code is None:
+                    code = osx.keyboardMapping.get(k2.lower())
+                if code is None:
+                    raise ValueError("unknown key %r" % k)
+            down.append((k, code))
+            post(code, True)
+        if during:
+            during()
+    finally:
+        for k, code in reversed(down):
+            if k in MAC_MODS:
+                flags &= ~MAC_MODS[k][1]
+            post(code, False)
+
+
 def to_screen(x, y):
     s = STATE["last_scale"]
     return int(round(float(x) * s)), int(round(float(y) * s))
@@ -284,7 +395,10 @@ def type_text(text):
     import pyperclip
     pyperclip.copy(text)
     time.sleep(0.15)
-    pyautogui.hotkey("command" if SYS == "Darwin" else "ctrl", "v")
+    if SYS == "Darwin":
+        mac_keys(["command", "v"])
+    else:
+        pyautogui.hotkey("ctrl", "v")
 
 
 SPEECH = []  # what was said aloud: (who, words)
@@ -356,11 +470,28 @@ VOICES = {
 }
 
 
+CALL_FOLLOW = [
+    ("a", "Thanks. Can you tell me more about how you did that?"),
+    ("a", "Okay. Which part of that work was the hardest, and why?"),
+    ("b", "Let me think about that for a moment."),
+    ("a", "How did you know that the change worked? Which number moved?"),
+    ("a", "If you could do that project again, what would you change?"),
+    ("a", "How do you decide what to do first when three customers need help at the same time?"),
+    ("b", "Good question."),
+    ("a", "Tell me about a time you did not agree with your manager. What did you do?"),
+]
+
+
 def call_loop(stop):
     """A recorded meeting: two people talk, with pauses, until the tester ends the call."""
     i = 0
     while not stop.is_set() and not STATE["shutdown"]:
-        who, line = CALL_SCRIPT[i % len(CALL_SCRIPT)]
+        if i < len(CALL_SCRIPT):
+            who, line = CALL_SCRIPT[i]
+        else:  # the script is over and the call still runs: follow-up questions, with time to answer
+            who, line = CALL_FOLLOW[(i - len(CALL_SCRIPT)) % len(CALL_FOLLOW)]
+            if stop.wait(14):
+                break
         # "a" is the other person (heard from the speakers and by the microphone). "b" is the tester's own person
         # with short filler lines (microphone only).
         speak(line, VOICES.get(SYS, {}).get(who), who="call:other" if who == "a" else "call:you", room=(who == "a"))
@@ -440,19 +571,32 @@ def do_action(a):
         return "typed %d characters" % len(str(a["text"]))
     if kind == "key":
         keys = [keyname(k) for k in str(a["keys"]).split("+")]
-        pyautogui.hotkey(*keys, interval=0.05)
+        if SYS == "Darwin":
+            mac_keys(keys)
+        else:
+            pyautogui.hotkey(*keys, interval=0.05)
         return "pressed " + "+".join(keys)
     if kind == "hold":
         keys = [keyname(k) for k in str(a["keys"]).split("+")]
-        for k in keys:
-            pyautogui.keyDown(k)
-        try:
+        said = []
+
+        def during():
             time.sleep(0.35)
-            r = speak(a["say"]) if a.get("say") else None
+            if a.get("say"):
+                said.append(speak(a["say"]))
             time.sleep(min(float(a.get("seconds", 0.4 if a.get("say") else 2)), 60))
-        finally:
-            for k in reversed(keys):
-                pyautogui.keyUp(k)
+
+        if SYS == "Darwin":
+            mac_keys(keys, during)
+        else:
+            for k in keys:
+                pyautogui.keyDown(k)
+            try:
+                during()
+            finally:
+                for k in reversed(keys):
+                    pyautogui.keyUp(k)
+        r = said[0] if said else None
         return "held " + "+".join(keys) + (" and " + r if r else "")
     if kind == "say":
         return speak(a["text"])
@@ -503,6 +647,27 @@ def run_actions(actions, settle=0.9):
     STATE["heard"] = len(SPEECH)
     return {"ok": True, "n": STATE["acts"], "results": results, "w": w, "h": h, "zoomed": bool(crop), "heard": heard,
             "elapsed": int(time.time() - T0), "jpeg_b64": base64.b64encode(data).decode()}
+
+
+# ---------------------------------------------------------------- one run per request id
+ID_LOCK = threading.Lock()
+INFLIGHT = {}  # request id -> Event, while its actions run
+DONE = {}      # request id -> answer (the last few)
+
+
+def act_worker(rid, actions, settle):
+    try:
+        resp = run_actions(actions, settle)
+    except Exception as e:
+        log("act_error", error=str(e)[:400])
+        resp = {"error": str(e)[:400]}
+    with ID_LOCK:
+        DONE[rid] = resp
+        while len(DONE) > 4:
+            DONE.pop(next(iter(DONE)))
+        ev = INFLIGHT.pop(rid, None)
+    if ev:
+        ev.set()
 
 
 # ---------------------------------------------------------------- http
@@ -587,16 +752,24 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/act":
             if STATE["finished"] and role != "operator":
                 return self.send(409, {"error": "the session is finished"})
-            rid = req.get("id")
-            if rid and STATE.get("last_id") == rid and STATE.get("last_resp"):
-                return self.send(200, STATE["last_resp"])  # the same request sent again after a lost answer
-            try:
-                resp = run_actions(req.get("actions") or [], float(req.get("settle", 0.9)))
-                STATE["last_id"], STATE["last_resp"] = rid, resp
-                return self.send(200, resp)
-            except Exception as e:
-                log("act_error", error=str(e)[:400])
-                return self.send(500, {"error": str(e)[:400]})
+            rid = str(req.get("id") or uuid.uuid4().hex)
+            with ID_LOCK:
+                resp = DONE.get(rid)
+                ev = None
+                if resp is None:
+                    ev = INFLIGHT.get(rid)
+                    if ev is None:  # first time: run it on its own thread, so a cut connection cannot run it again
+                        ev = INFLIGHT[rid] = threading.Event()
+                        threading.Thread(target=act_worker, args=(rid, req.get("actions") or [], float(req.get("settle", 0.9))), daemon=True).start()
+            if resp is None:
+                ev.wait(35)  # shorter than every tunnel's request limit
+                with ID_LOCK:
+                    resp = DONE.get(rid)
+            if resp is None:
+                return self.send(202, {"pending": True})
+            if "results" not in resp:
+                return self.send(500, resp)
+            return self.send(200, resp)
         if u.path == "/finish":
             STATE["finished"] = True
             if STATE["call"] is not None:

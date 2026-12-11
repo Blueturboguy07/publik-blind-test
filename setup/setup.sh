@@ -45,6 +45,15 @@ Darwin)
     sudo security authorizationdb write "$r" allow >/dev/null 2>&1
   done
   note "password dialogs: off (rights set to allow; the runner password is unknown)"
+  # The Globe (fn) key does nothing here. A synthetic key event can look like a Globe press to macOS, and the
+  # Emoji picker or Dictation then opens with no request from the tester.
+  defaults write com.apple.HIToolbox AppleFnUsageType -int 0 >/dev/null 2>&1
+  # cue keeps its window out of every screenshot on purpose. A person at the screen sees the window; the test
+  # camera does not. cue's own switch turns that off for apps that start from now on.
+  launchctl setenv CUE_NO_PROTECT 1 && note "capture protection: cue runs with its own switch CUE_NO_PROTECT=1, so the test camera sees cue's window as a person at the screen sees it. 'Hidden from screen shares' is not tested."
+  if [ -n "${GH_API_TOKEN:-}" ]; then
+    launchctl setenv GITHUB_TOKEN "$GH_API_TOKEN" && note "github api: apps get this run's read-only GitHub token (GITHUB_TOKEN), so the shared network address of the cloud machine does not hit GitHub's limit for calls with no token. An 'HTTP Error 403: rate limit exceeded' from GitHub is NOT tested in this session."
+  fi
   # A home user's browser was opened before: no first-open question for the browser itself.
   xattr -dr com.apple.quarantine "/Applications/Google Chrome.app" 2>/dev/null
   # Safari paints nothing on the Apple Silicon runner (a limit of the virtual machine), so Chrome is the default
