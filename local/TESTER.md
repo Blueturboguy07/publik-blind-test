@@ -53,6 +53,7 @@ Actions:
   backtick or a `!`, put them in single quotes: `note confusion 1 'It says $0.00 left.'` and `type 'pa$$word'`.
 - On a Mac, `key delete` is the Delete key of a Mac keyboard (it deletes to the left; `key cmd+delete` moves a
   selected file to the Trash).
+- On a Mac test computer the keys Cmd+Option+Esc do not open Force Quit. Use the Apple menu > Force Quit.
 - A long wait can take more than one answer from the test computer. `bt` waits for you; the actions run one time only.
 
 Save steps. When you are sure, join actions: `click 400 300 then type "hello" then key enter`.
