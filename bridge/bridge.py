@@ -401,8 +401,11 @@ class H(BaseHTTPRequestHandler):
             return self.send(403, {"error": "operator only"})
         if u.path == "/exec":
             try:
-                p = subprocess.run(req["cmd"], shell=True, capture_output=True, timeout=float(req.get("timeout", 120)),
-                                   executable=(shutil.which("bash") if SYS != "Windows" or req.get("bash") else None))
+                bash = shutil.which("bash")
+                if SYS == "Windows" and not req.get("bash"):
+                    p = subprocess.run(req["cmd"], shell=True, capture_output=True, timeout=float(req.get("timeout", 120)))
+                else:
+                    p = subprocess.run([bash, "-lc", req["cmd"]], capture_output=True, timeout=float(req.get("timeout", 120)))
                 return self.send(200, {"rc": p.returncode, "out": p.stdout.decode("utf-8", "replace")[-200000:],
                                        "err": p.stderr.decode("utf-8", "replace")[-20000:]})
             except Exception as e:

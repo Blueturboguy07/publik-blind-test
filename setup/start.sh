@@ -56,16 +56,17 @@ for try in 1 2 3 4 5; do
     Darwin|Linux) nohup "$CF" tunnel --no-autoupdate --url http://127.0.0.1:8765 >"$OUT/tunnel.log" 2>&1 & ;;
     *) powershell -NoProfile -Command "Start-Process '$(cygpath -w "$CF")' -ArgumentList 'tunnel','--no-autoupdate','--url','http://127.0.0.1:8765' -RedirectStandardOutput 'out/tunnel.out' -RedirectStandardError 'out/tunnel.log' -WindowStyle Hidden" ;;
   esac
-  for i in $(seq 1 45); do URL="$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' "$OUT/tunnel.log" 2>/dev/null | head -1)"; [ -n "$URL" ] && break; sleep 1; done
-  if [ -n "$URL" ]; then
-    ok=""; for i in $(seq 1 20); do curl -fsS --max-time 10 "$URL/health" >/dev/null 2>&1 && { ok=1; break; }; sleep 3; done
-    [ -n "$ok" ] && break
-    echo "tunnel $try: address came but it does not answer"; URL=""
-  else
-    echo "tunnel $try: no address"; tail -5 "$OUT/tunnel.log"
-  fi
+  for i in $(seq 1 60); do
+    URL="$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' "$OUT/tunnel.log" 2>/dev/null | head -1)"
+    # "Registered tunnel connection" = the tunnel is up. Do not look the new name up from this machine:
+    # a lookup that is too early is remembered as "no such name" and every later check fails.
+    [ -n "$URL" ] && grep -q "Registered tunnel connection" "$OUT/tunnel.log" 2>/dev/null && break
+    URL=""; sleep 1
+  done
+  [ -n "$URL" ] && break
+  echo "tunnel $try: not up"; tail -5 "$OUT/tunnel.log"
   case "$OS" in Darwin|Linux) pkill -f "cloudflared tunnel" ;; *) taskkill //F //IM cloudflared.exe >/dev/null 2>&1 ;; esac
-  sleep $((try * 15))
+  sleep $((try * 12))
 done
 [ -n "$URL" ] || { echo "no tunnel"; exit 1; }
 echo "$URL" > "$OUT/url.txt"
