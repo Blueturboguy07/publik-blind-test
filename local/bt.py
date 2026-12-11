@@ -233,6 +233,10 @@ def parse_actions(argv):
             out.append({"a": v})
         elif v == "zoom":
             out.append({"a": "zoom", "x": int(float(r[0])), "y": int(float(r[1])), "w": int(float(r[2])), "h": int(float(r[3]))})
+        elif v == "note":
+            if len(r) < 3 or r[0] not in NOTE_KINDS or not r[1].isdigit():
+                raise SystemExit('a note is: note <thought|confusion|blocker|bug|good> <0-3> "text"')
+            out.append({"a": "note", "kind": r[0], "severity": int(r[1]), "text": " ".join(r[2:])})
         else:
             raise SystemExit("unknown action %r. Run bt.py with no arguments to see the list." % v)
     return out
@@ -252,7 +256,15 @@ def cmd_act(d, argv):
     if used >= s["max_steps"] or mins >= s["minutes_budget"]:
         raise SystemExit("BUDGET SPENT (%s). Write your last notes, then run: bt.py finish %s \"...\"" % (budget_line(d, s), d))
     actions = parse_actions(argv)
+    # Notes in the command are about the screen that the tester saw last: save them first, with the current step.
+    notes = [a for a in actions if a["a"] == "note"]
+    actions = [a for a in actions if a["a"] != "note"]
+    for n in notes:
+        write_note(d, s, n["kind"], n["severity"], n["text"])
     if not actions:
+        if notes:
+            print("noted (%d). No action given, so the screen is the same." % len(notes))
+            return
         raise SystemExit("no action given")
     resp = http(s, "POST", "/act", {"actions": actions, "id": uuid.uuid4().hex})
     with open(os.path.join(d, "actions.jsonl"), "a") as f:
@@ -266,14 +278,21 @@ def cmd_act(d, argv):
                                                    " [close-up, not the full screen]" if resp.get("zoomed") else "", warn))
 
 
-def cmd_note(d, argv):
-    s = load(d)
-    kind, sev, text = argv[0], int(argv[1]), " ".join(argv[2:])
-    if kind not in ("thought", "confusion", "blocker", "bug", "good"):
-        raise SystemExit("kind must be thought, confusion, blocker, bug or good")
+NOTE_KINDS = ("thought", "confusion", "blocker", "bug", "good")
+
+
+def write_note(d, s, kind, sev, text):
     t0 = s.get("first_act_at")
     with open(os.path.join(d, "notes.jsonl"), "a") as f:
         f.write(json.dumps({"step": steps_done(d), "t": round(time.time() - t0, 1) if t0 else 0, "kind": kind, "severity": sev, "text": text}, ensure_ascii=False) + "\n")
+
+
+def cmd_note(d, argv):
+    s = load(d)
+    kind, sev, text = argv[0], int(argv[1]), " ".join(argv[2:])
+    if kind not in NOTE_KINDS:
+        raise SystemExit("kind must be thought, confusion, blocker, bug or good")
+    write_note(d, s, kind, sev, text)
     print("noted")
 
 

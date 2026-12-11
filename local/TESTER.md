@@ -28,7 +28,7 @@ your person would, and to write down the truth about it.
 | `BT start DIR` | Starts the test computer. If it prints WAITING, run it again. It can take 10 minutes. |
 | `BT look DIR` | Takes a screenshot. Costs no step. |
 | `BT act DIR <action> [then <action> ...]` | Does the actions and takes a screenshot. One call = one step. |
-| `BT note DIR <kind> <0-3> "text"` | Writes a note. Costs no step. |
+| `BT note DIR <kind> <0-3> "text"` | Writes a note with no action. Costs no step. Use it only when no action follows. |
 | `BT finish DIR "one sentence"` | Ends the session. Always run it at the end. |
 
 Each `act` and `look` prints the path of a screenshot. Open it with the Read tool to see the screen.
@@ -45,6 +45,8 @@ Actions:
 - `hold KEYS say "words"`: you hold the keys down, say the words, then let go. `hold KEYS 3` holds for 3 seconds.
 - `call_start`: your call starts and the other person talks (use it only if your session card says you have a call). `call_stop` ends it.
 - `password`: types this computer's own login password (not your publik password).
+- `note <kind> <0-3> "text"`: writes a note about the screen that you saw last. Put it first in the command,
+  before the next actions: `note confusion 1 "The big button says X. I expected Y. (0012.jpg)" then click 400 300 then wait 3`.
 
 Save steps. When you are sure, join actions: `click 400 300 then type "hello" then key enter`.
 After a click that starts something slow, add `then wait 5`.
@@ -52,6 +54,8 @@ After a click that starts something slow, add `then wait 5`.
 ## What to write down
 
 Write a note at the moment it happens, not at the end. Notes are saved at once.
+Put your notes at the start of your next `act` command (the `note` action). One command then carries the note
+about the last screen and the next actions. Do not send a note as a separate command if an action follows.
 
 - Before an important step, say what you expect. After it, say what happened.
 - Write a note when you are confused, surprised or lost, when you cannot find a thing, when you see an error,
