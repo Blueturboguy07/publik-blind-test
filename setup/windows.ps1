@@ -21,4 +21,18 @@ Note "audio service: $((Get-Service AudioSrv -ErrorAction SilentlyContinue).Stat
 $b = @()
 foreach ($p in @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Mozilla Firefox\firefox.exe")) { if (Test-Path $p) { $b += (Split-Path $p -Leaf) } }
 Note "browsers: $($b -join ' ')"
+
+# A home user's browser is past its first-run screens.
+New-Item -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Force | Out-Null
+Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Name HideFirstRunExperience -Value 1 -Type DWord
+Note "edge first-run screens: off"
+
+# The runner's own console window is on the desktop. A tester who closes it ends the machine, so hide it.
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public class BtWin { [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n); }
+"@
+Get-Process | Where-Object { $_.MainWindowTitle -like '*hosted-compute-agent*' -or $_.MainWindowTitle -like '*GitHub\Host*' -or $_.MainWindowTitle -like '*actions-runner*' } | ForEach-Object {
+  [BtWin]::ShowWindow($_.MainWindowHandle, 0) | Out-Null; Note "runner window hidden: $($_.ProcessName)"
+}
 exit 0

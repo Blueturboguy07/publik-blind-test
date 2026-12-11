@@ -85,8 +85,9 @@ def grab_full():
     return im
 
 
-def shot_bytes(maxw=MAXW, quality=78, crop=None):
-    """JPEG of the screen, at most maxw wide. Returns (bytes, width, height). crop = box in agent coordinates."""
+def shot_bytes(maxw=MAXW, quality=78, crop=None, track=True):
+    """JPEG of the screen, at most maxw wide. Returns (bytes, width, height). crop = box in agent coordinates.
+    track=True: this is the picture the tester sees, so its scale is the scale for the tester's next coordinates."""
     im = grab_full()
     lw, lh = pyautogui.size()
     if crop:
@@ -101,7 +102,8 @@ def shot_bytes(maxw=MAXW, quality=78, crop=None):
     else:
         if im.width > maxw:
             im = im.resize((maxw, int(round(im.height * maxw / float(im.width)))), Image.LANCZOS)
-        STATE["last_scale"] = lw / float(im.width)
+        if track:
+            STATE["last_scale"] = lw / float(im.width)
     b = io.BytesIO()
     im.save(b, "JPEG", quality=quality, optimize=True)
     return b.getvalue(), im.width, im.height
@@ -112,7 +114,7 @@ def sampler():
     n = 0
     while not STATE["shutdown"]:
         try:
-            data, _, _ = shot_bytes(maxw=960, quality=45)
+            data, _, _ = shot_bytes(maxw=960, quality=45, track=False)
             n += 1
             with open(os.path.join(OUT, "frames", "%05d_%06d.jpg" % (n, int(time.time() - T0))), "wb") as f:
                 f.write(data)

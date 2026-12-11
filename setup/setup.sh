@@ -29,7 +29,20 @@ Darwin)
     note "audio input: $(SwitchAudioSource -c -t input 2>&1)"
     if SwitchAudioSource -a 2>/dev/null | grep -q "BlackHole 2ch"; then echo 'export MIC_PLAY_DEVICE="BlackHole 2ch"' >> "$OUT/env.sh"; fi
   fi
-  if sudo dscl . -passwd "/Users/$USER" "$MACHINE_PASSWORD" 2>>"$OUT/audio.log"; then note "password: set"; else note "password: NOT set"; fi
+  # Screen: the runner starts at 1024x768. A laptop has more room.
+  export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1
+  brew install displayplacer >>"$OUT/audio.log" 2>&1
+  DID="$(displayplacer list 2>/dev/null | grep -E '^Persistent screen id:' | head -1 | sed 's/.*: //')"
+  [ -n "$DID" ] && displayplacer "id:$DID res:1600x900 hz:60 color_depth:7 scaling:off" >>"$OUT/audio.log" 2>&1
+  note "display: $(displayplacer list 2>/dev/null | grep -E '^Resolution:' | head -1)"
+  # The runner user's password is not known and cannot be changed (no secure token unlock). A home user types the
+  # password in each "enter your password" dialog; here the same rights are given with no dialog.
+  for r in system.preferences system.preferences.security system.preferences.privacy system.privilege.admin system.install.software system.install.apple-software; do
+    sudo security authorizationdb write "$r" allow >/dev/null 2>&1
+  done
+  note "password dialogs: off (rights set to allow; the runner password is unknown)"
+  # A home user's browser was opened before: no first-open question for the browser itself.
+  xattr -dr com.apple.quarantine "/Applications/Google Chrome.app" 2>/dev/null
   mkdir -p "$HOME/Documents" "$HOME/Movies"
   cp fixtures/documents/* "$HOME/Documents/" 2>/dev/null
   DOCS="$HOME/Documents"; VID="$HOME/Movies"

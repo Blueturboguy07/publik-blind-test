@@ -29,6 +29,10 @@ Linux)
   ;;
 Darwin)
   nohup python bridge/bridge.py >"$OUT/bridge.log" 2>&1 &
+  # macOS asks if "Python" (the bridge) may find devices on the local network. That question is from the harness.
+  ( for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do sleep 3
+      osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to click button "Allow" of window 1' >/dev/null 2>&1
+    done ) >/dev/null 2>&1 &
   ;;
 *)
   powershell -NoProfile -Command "Start-Process python -ArgumentList 'bridge/bridge.py' -RedirectStandardOutput 'out/bridge.log' -RedirectStandardError 'out/bridge.err' -WindowStyle Hidden"
@@ -74,7 +78,8 @@ echo "tunnel ready"
 
 # The tester starts at the app's page, as after a click on the link under a video.
 case "$OS" in
-  Darwin) open "$START_URL" ;;
+  Darwin) sleep 20   # let the harness question go away first
+          open -a "Google Chrome" --args --no-first-run --no-default-browser-check "$START_URL" ;;
   Linux)  BR="$(command -v firefox google-chrome chromium 2>/dev/null | head -1)"; [ -n "$BR" ] && nohup "$BR" "$START_URL" >"$OUT/browser.log" 2>&1 & ;;
   *)      powershell -NoProfile -Command "Start-Process '$START_URL'" ;;
 esac
