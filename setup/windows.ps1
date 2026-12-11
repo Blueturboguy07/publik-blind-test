@@ -22,6 +22,12 @@ $b = @()
 foreach ($p in @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Mozilla Firefox\firefox.exe")) { if (Test-Path $p) { $b += (Split-Path $p -Leaf) } }
 Note "browsers: $($b -join ' ')"
 
+# The runner user has microphone access set to Deny. A home PC has it on.
+foreach ($k in @('HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged')) {
+  New-Item -Path $k -Force | Out-Null; Set-ItemProperty -Path $k -Name Value -Value 'Allow' -Type String
+}
+Note "microphone privacy: set to Allow (the runner default is Deny)"
+
 # A home user's browser is past its first-run screens.
 New-Item -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Force | Out-Null
 Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Name HideFirstRunExperience -Value 1 -Type DWord

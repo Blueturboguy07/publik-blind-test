@@ -147,7 +147,8 @@ def cmd_start(d):
                 s["url"] = open(os.path.join(tmp, "url.txt")).read().strip()
                 s["ready_at"] = time.time()
                 save(d, s)
-                info = http(s, "GET", "/info")
+                time.sleep(20)  # a new tunnel name needs some seconds before it resolves
+                info = http(s, "GET", "/info", tries=9)
                 s["info"] = info
                 save(d, s)
                 print("READY. Computer: %s, screen %sx%s." % (info["system"], info["screen"][0], info["screen"][1]))
