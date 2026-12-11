@@ -9,6 +9,7 @@ export BRIDGE_OUT="$OUT" BRIDGE_PORT=8765
 case "$OS" in
 Linux)
   export DISPLAY=:99
+  touch "$HOME/.Xauthority"
   nohup Xvfb :99 -screen 0 1280x800x24 -nolisten tcp >"$OUT/xvfb.log" 2>&1 &
   sleep 2
   export XDG_RUNTIME_DIR="/run/user/$(id -u)"; [ -d "$XDG_RUNTIME_DIR" ] || { export XDG_RUNTIME_DIR="/tmp/xdg-$(id -u)"; mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"; }
