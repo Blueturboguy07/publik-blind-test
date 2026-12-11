@@ -227,12 +227,35 @@ def do_action(a):
     if kind == "drag":
         x, y = to_screen(a["x"], a["y"])
         x2, y2 = to_screen(a["x2"], a["y2"])
-        pyautogui.moveTo(x, y, duration=0.15)
-        pyautogui.mouseDown()
-        time.sleep(0.15)
-        pyautogui.moveTo(x2, y2, duration=float(a.get("seconds", 0.8)))
-        time.sleep(0.15)
-        pyautogui.mouseUp()
+        dur = min(float(a.get("seconds", 1.2)), 10)
+        if SYS == "Darwin":
+            # macOS needs "dragged" events between down and up. Plain "moved" events with the button down do not drag.
+            import Quartz
+
+            def post(kind_, px, py):
+                e = Quartz.CGEventCreateMouseEvent(None, kind_, (px, py), Quartz.kCGMouseButtonLeft)
+                Quartz.CGEventPost(Quartz.kCGHIDEventTap, e)
+
+            post(Quartz.kCGEventMouseMoved, x, y)
+            time.sleep(0.2)
+            post(Quartz.kCGEventLeftMouseDown, x, y)
+            time.sleep(0.4)  # the Finder starts a drag only after a short hold
+            n = 40
+            for i in range(1, n + 1):
+                post(Quartz.kCGEventLeftMouseDragged, x + (x2 - x) * i / n, y + (y2 - y) * i / n)
+                time.sleep(dur / n)
+            time.sleep(0.6)  # rest on the target so that it takes the drop
+            post(Quartz.kCGEventLeftMouseDragged, x2, y2)
+            time.sleep(0.1)
+            post(Quartz.kCGEventLeftMouseUp, x2, y2)
+        else:
+            pyautogui.moveTo(x, y, duration=0.15)
+            pyautogui.mouseDown()
+            time.sleep(0.3)
+            pyautogui.moveTo((x + x2) // 2, (y + y2) // 2, duration=dur / 2)
+            pyautogui.moveTo(x2, y2, duration=dur / 2)
+            time.sleep(0.4)
+            pyautogui.mouseUp()
         return "dragged"
     if kind == "scroll":
         if "x" in a:

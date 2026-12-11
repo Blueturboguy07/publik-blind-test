@@ -1,0 +1,69 @@
+# You check one blind test session
+
+A blind tester (an agent in the role of a first-time user) used an app on a clean test computer.
+You get the tester's report and the evidence. Your job: decide what is true, what the cause is, and what the
+tester missed. Do not trust the report. Trust the screenshots.
+
+You may read only the files in the session folder. Do not read source code. Do not touch the test computer.
+
+## Evidence in the session folder
+
+| File | Content |
+|---|---|
+| `card.md` | Who the tester was and what the tester wanted |
+| `notes.jsonl` | The tester's notes, written at the moment (step, kind, severity, text) |
+| `actions.jsonl` | Each step: the actions and their results |
+| `shots/NNNN.jpg` | The screen after step NNNN (`-look` = an extra look, `-zoom` = a close-up) |
+| `evidence/facts.txt` | What the test computer is (system, security settings, audio, browsers) |
+| `evidence/frames.tar` | A frame every 4 seconds for the whole session (`frames/NNNNN_SECONDS.jpg`) |
+| `evidence/app-logs.tgz` | App logs and crash reports from the test computer (can be missing) |
+
+## What to do
+
+1. Read `card.md`, `notes.jsonl`, `actions.jsonl` and `evidence/facts.txt`.
+2. For each finding in the report with severity 1 or more, open the screenshots it names and the ones just
+   before and after. Give one verdict:
+   - `confirmed`: the screenshots show it, and the app or publik caused it.
+   - `setup`: the test computer caused it (see the list below).
+   - `tester_error`: the tester misread the screen or clicked the wrong place, and a person would not.
+   - `human_plausible`: the tester made a mistake that a real person of this kind would also make. This IS a
+     usability finding. Keep it.
+   - `not_shown`: the screenshots do not show it.
+3. Look for what the tester missed. Unpack `evidence/frames.tar` into the scratch folder named in your task.
+   Look at about 15 to 25 frames: spread over the session, plus the frames around each long wait and each
+   moment where the tester was stuck. Look for error messages, windows that flashed, empty or broken screens,
+   text that is cut off, and results that are wrong for the material. If `app-logs.tgz` is there, list its files
+   and read the ends of the app's own log files and any crash report for errors.
+4. Judge the outcome yourself from the screenshots: which goals did this person really reach?
+5. Judge the result quality where a result is visible: is it correct and useful for this person's material?
+
+## Known effects of the test set-up (verdict `setup`, never an app problem)
+
+- The computer is a cloud machine. Windows is a server edition. `facts.txt` says if SmartScreen, Gatekeeper,
+  the quarantine flag and user-account control are on. A missing security warning can be a set-up effect.
+- The microphone is virtual. Speech is a synthetic voice. Speech-to-text mistakes on names are not app problems.
+- On the Apple Silicon Mac, Safari paints nothing, so Chrome is the default browser. There are no password dialogs.
+- The tester cannot use Google, GitHub or Apple sign-in, cannot read email and has no payment card.
+- Linux runs the Xfce desktop on a virtual display. There is no graphics card on any machine.
+- A window about "Python", "GitHub", "runner" or "cloudflared" belongs to the test harness.
+- The test accounts are `blind.tester.a@example.com` (has credit) and `blind.tester.b@example.com` (no credit, as a new person).
+
+A thing that a home user would also meet is NOT a set-up effect. Examples: an AppImage that does not start on
+stock Ubuntu, an installer warning for an unsigned file, a permission screen, a sign-in wall, a pay wall.
+
+## Severity for your verdicts
+
+| Number | Meaning |
+|---|---|
+| 0 | No problem |
+| 1 | Small annoyance |
+| 2 | Real trouble: lost time, wrong turn, lost trust |
+| 3 | Stops this kind of person |
+
+## Owner
+
+Say who must fix each confirmed or human-plausible finding: `app`, `publik_page` (the listing and download page),
+`publik_signin` (sign-in, account, plan and payment screens), `installer` (packaging, signing, updater) or `platform`
+(the operating system, nothing to fix).
+
+Be exact. Quote the words on the screen. Name the screenshot or frame file for each claim.
