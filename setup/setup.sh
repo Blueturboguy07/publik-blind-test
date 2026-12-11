@@ -35,6 +35,8 @@ Darwin)
   DID="$(displayplacer list 2>/dev/null | grep -E '^Persistent screen id:' | head -1 | sed 's/.*: //')"
   [ -n "$DID" ] && displayplacer "id:$DID res:1600x900 hz:60 color_depth:7 scaling:off" >>"$OUT/audio.log" 2>&1
   note "display: $(displayplacer list 2>/dev/null | grep -E '^Resolution:' | head -1)"
+  # A 1920 wide screen sent at 1280 makes small text hard to read: send it at 1440.
+  displayplacer list 2>/dev/null | grep -E '^Resolution:' | head -1 | grep -q 1920 && echo 'export BRIDGE_MAXW=1440' >> "$OUT/env.sh"
   # The runner user's password is not known and cannot be changed (no secure token unlock). A home user types the
   # password in each "enter your password" dialog; here the same rights are given with no dialog.
   for r in system.preferences system.preferences.security system.preferences.privacy system.privilege.admin system.install.software system.install.apple-software; do

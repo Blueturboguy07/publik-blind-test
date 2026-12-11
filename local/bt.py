@@ -50,25 +50,31 @@ def token(s, role="agent"):
 
 
 def http(s, method, path, body=None, role="agent", timeout=240, raw=False, tries=4):
+    """One request to the test machine. Uses curl with DNS over HTTPS: a new tunnel name that was looked up
+    too early stays "unknown" in the system resolver for a long time, and that must not lose a session."""
     data = json.dumps(body).encode() if body is not None else None
     last = None
     for i in range(tries):
-        req = urllib.request.Request(s["url"] + path, data=data, method=method)
-        req.add_header("Authorization", "Bearer " + token(s, role))
-        req.add_header("User-Agent", "blind-test/1")
-        if data is not None:
-            req.add_header("Content-Type", "application/json")
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                b = r.read()
-                return b if raw else json.loads(b)
-        except urllib.error.HTTPError as e:
-            txt = e.read()[:300].decode("utf-8", "replace")
-            if e.code in (401, 403, 404, 409):
-                raise SystemExit("machine answered %d: %s" % (e.code, txt))
-            last = "%d %s" % (e.code, txt)
-        except Exception as e:  # network, tunnel
-            last = str(e)[:200]
+        for doh in (True, False):
+            cmd = ["curl", "-sS", "-m", str(int(timeout)), "-X", method, "-H", "Authorization: Bearer " + token(s, role),
+                   "-H", "User-Agent: blind-test/1", "-o", "-", "-w", "\n%{http_code}"]
+            if doh:
+                cmd += ["--doh-url", "https://cloudflare-dns.com/dns-query"]
+            if data is not None:
+                cmd += ["-H", "Content-Type: application/json", "--data-binary", "@-"]
+            p = subprocess.run(cmd + [s["url"] + path], input=data, capture_output=True)
+            if p.returncode != 0:
+                last = "curl %d %s" % (p.returncode, p.stderr.decode("utf-8", "replace")[:160])
+                continue
+            out, _, code = p.stdout.rpartition(b"\n")
+            code = int(code or 0)
+            if code == 200:
+                return out if raw else json.loads(out)
+            txt = out[:300].decode("utf-8", "replace")
+            if code in (401, 403, 404, 409):
+                raise SystemExit("machine answered %d: %s" % (code, txt))
+            last = "%d %s" % (code, txt)
+            break
         time.sleep(3 + 4 * i)
     raise SystemExit("NO ANSWER from the test machine after %d tries (%s). If this repeats, the machine is gone: write your notes and stop." % (tries, last))
 
@@ -147,7 +153,7 @@ def cmd_start(d):
                 s["url"] = open(os.path.join(tmp, "url.txt")).read().strip()
                 s["ready_at"] = time.time()
                 save(d, s)
-                time.sleep(20)  # a new tunnel name needs some seconds before it resolves
+                time.sleep(8)
                 info = http(s, "GET", "/info", tries=9)
                 s["info"] = info
                 save(d, s)
