@@ -23,7 +23,8 @@ Linux)
       pactl set-default-sink speaker; pactl set-default-source mic; pactl info | grep -E "Default (Sink|Source)"; } >"$OUT/audio.log" 2>&1
     echo "audio: $(grep -E 'Default' "$OUT/audio.log" | tr '\n' ' ')" >> "$OUT/facts.txt"
   fi
-  nohup startxfce4 >"$OUT/xfce.log" 2>&1 &
+  # Start the desktop from the home folder: a terminal then opens in ~, as on a home PC, not in the harness folder.
+  (cd "$HOME" && nohup startxfce4 >"$OUT/xfce.log" 2>&1 &)
   sleep 8
   { echo "export DISPLAY=$DISPLAY"; echo "export XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"; echo "export DBUS_SESSION_BUS_ADDRESS='$DBUS_SESSION_BUS_ADDRESS'"; } >> "$OUT/env.sh"
   nohup python bridge/bridge.py >"$OUT/bridge.log" 2>&1 &
@@ -54,28 +55,77 @@ case "$OS-$(uname -m)" in
   *)             curl -fsSL --retry 3 -o "$OUT/cloudflared.exe" "$B/cloudflared-windows-amd64.exe"; CF="$OUT/cloudflared.exe" ;;
 esac
 chmod +x "$CF" 2>/dev/null
-URL=""
-for try in 1 2 3 4 5; do
-  : > "$OUT/tunnel.log"
+URL=""; PROVIDER=""
+kill_tunnel() {
   case "$OS" in
-    Darwin|Linux) nohup "$CF" tunnel --no-autoupdate --url http://127.0.0.1:8765 >"$OUT/tunnel.log" 2>&1 & ;;
-    *) powershell -NoProfile -Command "Start-Process '$(cygpath -w "$CF")' -ArgumentList 'tunnel','--no-autoupdate','--url','http://127.0.0.1:8765' -RedirectStandardOutput 'out/tunnel.out' -RedirectStandardError 'out/tunnel.log' -WindowStyle Hidden" ;;
+    Darwin|Linux) pkill -f "cloudflared tunnel" 2>/dev/null; pkill -f "ssh .*-R" 2>/dev/null ;;
+    *) taskkill //F //IM cloudflared.exe >/dev/null 2>&1; taskkill //F //IM ssh.exe >/dev/null 2>&1 ;;
   esac
-  for i in $(seq 1 60); do
-    URL="$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' "$OUT/tunnel.log" 2>/dev/null | head -1)"
-    # "Registered tunnel connection" = the tunnel is up. Do not look the new name up from this machine:
-    # a lookup that is too early is remembered as "no such name" and every later check fails.
-    [ -n "$URL" ] && grep -q "Registered tunnel connection" "$OUT/tunnel.log" 2>/dev/null && break
-    URL=""; sleep 1
+  return 0
+}
+
+# Provider 1: Cloudflare quick tunnel. It answers 429 on some runner addresses (seen on the Mac runners), so: two tries only.
+tunnel_cf() {
+  local try
+  for try in 1 2; do
+    : > "$OUT/tunnel.log"
+    case "$OS" in
+      Darwin|Linux) nohup "$CF" tunnel --no-autoupdate --url http://127.0.0.1:8765 >"$OUT/tunnel.log" 2>&1 & ;;
+      *) powershell -NoProfile -Command "Start-Process '$(cygpath -w "$CF")' -ArgumentList 'tunnel','--no-autoupdate','--url','http://127.0.0.1:8765' -RedirectStandardOutput 'out/tunnel.out' -RedirectStandardError 'out/tunnel.log' -WindowStyle Hidden" ;;
+    esac
+    for i in $(seq 1 45); do
+      URL="$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' "$OUT/tunnel.log" 2>/dev/null | head -1)"
+      # "Registered tunnel connection" = the tunnel is up. Do not look the new name up from this machine:
+      # a lookup that is too early is remembered as "no such name" and every later check fails.
+      [ -n "$URL" ] && grep -q "Registered tunnel connection" "$OUT/tunnel.log" 2>/dev/null && return 0
+      URL=""
+      grep -q "failed with status 429" "$OUT/tunnel.log" 2>/dev/null && break
+      sleep 1
+    done
+    echo "cloudflare $try: not up"; tail -3 "$OUT/tunnel.log"; kill_tunnel
+    sleep 6
   done
-  [ -n "$URL" ] && break
-  echo "tunnel $try: not up"; tail -5 "$OUT/tunnel.log"
-  case "$OS" in Darwin|Linux) pkill -f "cloudflared tunnel" ;; *) taskkill //F //IM cloudflared.exe >/dev/null 2>&1 ;; esac
-  sleep $((try * 12))
+  return 1
+}
+
+# Providers 2 and 3: a reverse tunnel over ssh. The address comes on the ssh output.
+tunnel_ssh() {  # tunnel_ssh NAME ADDRESS-PATTERN SSH-ARGUMENTS...
+  local name="$1" re="$2" try; shift 2
+  for try in 1 2; do
+    : > "$OUT/tunnel.log"; : > "$OUT/tunnel.out"
+    case "$OS" in
+      Darwin|Linux) nohup sh -c 'tail -f /dev/null | ssh "$@"' sh "$@" >"$OUT/tunnel.log" 2>&1 & ;;
+      *) local list="" a; for a in "$@"; do list="$list,'$a'"; done
+         powershell -NoProfile -Command "Start-Process ssh -ArgumentList ${list#,} -RedirectStandardOutput 'out/tunnel.out' -RedirectStandardError 'out/tunnel.log' -WindowStyle Hidden" ;;
+    esac
+    for i in $(seq 1 40); do
+      URL="$(cat "$OUT/tunnel.log" "$OUT/tunnel.out" 2>/dev/null | tr -d '\r' | grep -Eo "$re" | head -1)"
+      [ -n "$URL" ] && break
+      sleep 1
+    done
+    if [ -n "$URL" ]; then
+      for i in $(seq 1 10); do curl -fsS -m 8 "$URL/health" >/dev/null 2>&1 && return 0; sleep 3; done
+      echo "$name $try: the address came but it does not answer ($URL)"
+    else
+      echo "$name $try: no address"; cat "$OUT/tunnel.log" "$OUT/tunnel.out" 2>/dev/null | tail -4
+    fi
+    URL=""; kill_tunnel; sleep 5
+  done
+  return 1
+}
+SSHO="-o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -o ExitOnForwardFailure=yes -o ConnectTimeout=20"
+for PROVIDER in ${TUNNEL_ORDER:-cloudflare localhostrun pinggy}; do
+  case "$PROVIDER" in
+    cloudflare)   tunnel_cf && break ;;
+    localhostrun) tunnel_ssh localhostrun 'https://[a-z0-9]+\.lhr\.life' $SSHO -R 80:127.0.0.1:8765 nokey@localhost.run && break ;;
+    pinggy)       tunnel_ssh pinggy 'https://[a-z0-9-]+\.[a-z0-9]+\.free\.pinggy\.[a-z]+' $SSHO -p 443 -R0:127.0.0.1:8765 free.pinggy.io && break ;;
+  esac
+  URL=""
 done
 [ -n "$URL" ] || { echo "no tunnel"; exit 1; }
 echo "$URL" > "$OUT/url.txt"
-echo "tunnel ready"
+echo "tunnel: $PROVIDER" >> "$OUT/facts.txt"
+echo "tunnel ready ($PROVIDER)"
 
 # The tester starts at the app's page, as after a click on the link under a video.
 case "$OS" in

@@ -125,6 +125,8 @@ def cmd_start(d):
                 "-f", "start_url=" + s["start_url"], "-f", "minutes=" + str(s.get("machine_minutes", 80)), "-f", "audio=" + s.get("audio", "yes")]
         if s.get("video_url"):
             args += ["-f", "video_url=" + s["video_url"]]
+        if s.get("tunnel"):
+            args += ["-f", "tunnel=" + s["tunnel"]]
         gh(*args)
         s["dispatched_at"] = time.time()
         save(d, s)

@@ -24,6 +24,9 @@ on:
       video_url:
         description: Optional long video to put in the Videos folder
         default: ''
+      tunnel:
+        description: Tunnel providers to try, in order
+        default: 'cloudflare localhostrun pinggy'
 
 permissions:
   contents: read
@@ -38,6 +41,7 @@ jobs:
       SESSION_MINUTES: ${{ inputs.minutes }}
       AUDIO: ${{ inputs.audio }}
       VIDEO_URL: ${{ inputs.video_url }}
+      TUNNEL_ORDER: ${{ inputs.tunnel }}
       MACHINE_PASSWORD: home-computer-1
     steps:
       - uses: actions/checkout@v4
