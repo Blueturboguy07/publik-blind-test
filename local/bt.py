@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""bt: the tester's side of a blind test session.
+
+  bt.py start  DIR                     start the test machine (run again while it says WAITING)
+  bt.py look   DIR                     take a screenshot
+  bt.py act    DIR <action> [then <action> ...]
+  bt.py note   DIR <kind> <0-3> "text" write down a thought (kind: thought | confusion | blocker | bug | good)
+  bt.py finish DIR "what happened"     end the session
+
+Actions (coordinates are pixels in the last full screenshot):
+  click X Y [right|double|triple]      move X Y            drag X1 Y1 X2 Y2
+  scroll X Y DY (DY < 0 = down)        type "text"         key cmd+space
+  hold KEYS [SECONDS] [say "text"]     say "text"          wait SECONDS
+  password                             call_start          call_stop
+  zoom X Y W H                         (a sharp close-up of one part of the screen; changes nothing)
+
+Operator only (harness, not the tester):  bt.py op DIR exec "command" | bt.py op DIR file REMOTE LOCAL
+"""
+import base64
+import hashlib
+import hmac
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+SECRET_FILE = os.path.expanduser("~/.publik-blind-test/secret")
+REPO_DEFAULT = "Blueturboguy07/publik-blind-test"
+
+
+def load(d):
+    with open(os.path.join(d, "session.json")) as f:
+        return json.load(f)
+
+
+def save(d, s):
+    tmp = os.path.join(d, "session.json.tmp")
+    with open(tmp, "w") as f:
+        json.dump(s, f, indent=1)
+    os.replace(tmp, os.path.join(d, "session.json"))
+
+
+def token(s, role="agent"):
+    secret = open(SECRET_FILE).read().strip().encode()
+    return hmac.new(secret, (role + ":" + s["session_id"]).encode(), hashlib.sha256).hexdigest()
+
+
+def http(s, method, path, body=None, role="agent", timeout=240, raw=False, tries=4):
+    data = json.dumps(body).encode() if body is not None else None
+    last = None
+    for i in range(tries):
+        req = urllib.request.Request(s["url"] + path, data=data, method=method)
+        req.add_header("Authorization", "Bearer " + token(s, role))
+        req.add_header("User-Agent", "blind-test/1")
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                b = r.read()
+                return b if raw else json.loads(b)
+        except urllib.error.HTTPError as e:
+            txt = e.read()[:300].decode("utf-8", "replace")
+            if e.code in (401, 403, 404, 409):
+                raise SystemExit("machine answered %d: %s" % (e.code, txt))
+            last = "%d %s" % (e.code, txt)
+        except Exception as e:  # network, tunnel
+            last = str(e)[:200]
+        time.sleep(3 + 4 * i)
+    raise SystemExit("NO ANSWER from the test machine after %d tries (%s). If this repeats, the machine is gone: write your notes and stop." % (tries, last))
+
+
+def gh(*a, check=True):
+    p = subprocess.run(["gh", *a], capture_output=True, text=True)
+    if check and p.returncode != 0:
+        raise SystemExit("gh %s failed: %s" % (" ".join(a[:3]), p.stderr.strip()[:300]))
+    return p.stdout
+
+
+def steps_done(d):
+    p = os.path.join(d, "actions.jsonl")
+    return sum(1 for _ in open(p)) if os.path.exists(p) else 0
+
+
+def save_shot(d, resp, label=None):
+    os.makedirs(os.path.join(d, "shots"), exist_ok=True)
+    n = steps_done(d)
+    name = "%04d%s.jpg" % (n, "-" + label if label else "")
+    p = os.path.abspath(os.path.join(d, "shots", name))
+    with open(p, "wb") as f:
+        f.write(base64.b64decode(resp["jpeg_b64"]))
+    return p
+
+
+def budget_line(d, s):
+    used = steps_done(d)
+    t0 = s.get("first_act_at")
+    mins = (time.time() - t0) / 60 if t0 else 0
+    return "step %d of %d | minute %d of %d" % (used, s["max_steps"], mins, s["minutes_budget"])
+
+
+def cmd_start(d):
+    s = load(d)
+    repo = s.get("repo", REPO_DEFAULT)
+    if s.get("url"):
+        try:
+            http(s, "GET", "/info", tries=2, timeout=30)
+            print("READY (already started).")
+            return cmd_look(d)
+        except SystemExit:
+            if s.get("finished"):
+                raise SystemExit("This session is finished.")
+            raise SystemExit("The test machine of this session is gone. Stop and report that.")
+    if not s.get("dispatched_at"):
+        args = ["workflow", "run", "session.yml", "-R", repo, "-f", "session_id=" + s["session_id"], "-f", "runner=" + s["runner"],
+                "-f", "start_url=" + s["start_url"], "-f", "minutes=" + str(s.get("machine_minutes", 80)), "-f", "audio=" + s.get("audio", "yes")]
+        if s.get("video_url"):
+            args += ["-f", "video_url=" + s["video_url"]]
+        gh(*args)
+        s["dispatched_at"] = time.time()
+        save(d, s)
+    end = time.time() + 520
+    while time.time() < end:
+        if not s.get("run_id"):
+            out = gh("run", "list", "-R", repo, "--workflow", "session.yml", "--limit", "100", "--json", "databaseId,displayTitle,status,conclusion", check=False)
+            try:
+                for r in json.loads(out or "[]"):
+                    if r["displayTitle"] == s["session_id"]:
+                        s["run_id"] = r["databaseId"]
+                        save(d, s)
+                        break
+            except ValueError:
+                pass
+        if s.get("run_id"):
+            out = gh("api", "repos/%s/actions/runs/%s/artifacts" % (repo, s["run_id"]), check=False)
+            try:
+                arts = [a for a in json.loads(out or "{}").get("artifacts", []) if a["name"] == "url-" + s["session_id"]]
+            except ValueError:
+                arts = []
+            if arts:
+                tmp = os.path.join(d, "_url")
+                subprocess.run(["rm", "-rf", tmp])
+                gh("run", "download", str(s["run_id"]), "-R", repo, "-n", "url-" + s["session_id"], "-D", tmp)
+                s["url"] = open(os.path.join(tmp, "url.txt")).read().strip()
+                s["ready_at"] = time.time()
+                save(d, s)
+                info = http(s, "GET", "/info")
+                s["info"] = info
+                save(d, s)
+                print("READY. Computer: %s, screen %sx%s." % (info["system"], info["screen"][0], info["screen"][1]))
+                return cmd_look(d)
+            st = gh("run", "view", str(s["run_id"]), "-R", repo, "--json", "status,conclusion", check=False)
+            try:
+                j = json.loads(st)
+                if j.get("status") == "completed":
+                    raise SystemExit("The test machine failed to start (run %s: %s). Stop and report that." % (s["run_id"], j.get("conclusion")))
+            except ValueError:
+                pass
+        time.sleep(12)
+    print("WAITING: the test machine is not ready yet. Run the same start command again.")
+    sys.exit(3)
+
+
+def cmd_look(d):
+    s = load(d)
+    resp = http(s, "POST", "/act", {"actions": [], "settle": 0.1, "id": uuid.uuid4().hex})
+    p = save_shot(d, resp, "look")
+    print("%s\nscreen: %s (%dx%d)" % (budget_line(d, s), p, resp["w"], resp["h"]))
+
+
+def parse_actions(argv):
+    if argv and argv[0].lstrip().startswith("["):
+        return json.loads(" ".join(argv))
+    groups, cur = [], []
+    for a in argv:
+        if a == "then":
+            groups.append(cur)
+            cur = []
+        else:
+            cur.append(a)
+    groups.append(cur)
+    out = []
+    for g in groups:
+        if not g:
+            continue
+        v, r = g[0], g[1:]
+        if v == "click":
+            a = {"a": "click", "x": int(float(r[0])), "y": int(float(r[1]))}
+            for m in r[2:]:
+                if m == "right":
+                    a["button"] = "right"
+                elif m == "double":
+                    a["count"] = 2
+                elif m == "triple":
+                    a["count"] = 3
+            out.append(a)
+        elif v == "move":
+            out.append({"a": "move", "x": int(float(r[0])), "y": int(float(r[1]))})
+        elif v == "drag":
+            out.append({"a": "drag", "x": int(float(r[0])), "y": int(float(r[1])), "x2": int(float(r[2])), "y2": int(float(r[3]))})
+        elif v == "scroll":
+            out.append({"a": "scroll", "x": int(float(r[0])), "y": int(float(r[1])), "dy": int(float(r[2]))})
+        elif v == "type":
+            out.append({"a": "type", "text": " ".join(r)})
+        elif v == "key":
+            out.append({"a": "key", "keys": r[0]})
+        elif v == "hold":
+            a = {"a": "hold", "keys": r[0]}
+            rest = r[1:]
+            if rest and rest[0] != "say":
+                a["seconds"] = float(rest[0])
+                rest = rest[1:]
+            if rest and rest[0] == "say":
+                a["say"] = " ".join(rest[1:])
+            out.append(a)
+        elif v == "say":
+            out.append({"a": "say", "text": " ".join(r)})
+        elif v == "wait":
+            out.append({"a": "wait", "seconds": float(r[0]) if r else 2})
+        elif v in ("password", "call_start", "call_stop"):
+            out.append({"a": v})
+        elif v == "zoom":
+            out.append({"a": "zoom", "x": int(float(r[0])), "y": int(float(r[1])), "w": int(float(r[2])), "h": int(float(r[3]))})
+        else:
+            raise SystemExit("unknown action %r. Run bt.py with no arguments to see the list." % v)
+    return out
+
+
+def cmd_act(d, argv):
+    s = load(d)
+    if not s.get("url"):
+        raise SystemExit("Not started. Run: bt.py start " + d)
+    if s.get("finished"):
+        raise SystemExit("This session is finished.")
+    if not s.get("first_act_at"):
+        s["first_act_at"] = time.time()
+        save(d, s)
+    used = steps_done(d)
+    mins = (time.time() - s["first_act_at"]) / 60
+    if used >= s["max_steps"] or mins >= s["minutes_budget"]:
+        raise SystemExit("BUDGET SPENT (%s). Write your last notes, then run: bt.py finish %s \"...\"" % (budget_line(d, s), d))
+    actions = parse_actions(argv)
+    if not actions:
+        raise SystemExit("no action given")
+    resp = http(s, "POST", "/act", {"actions": actions, "id": uuid.uuid4().hex})
+    with open(os.path.join(d, "actions.jsonl"), "a") as f:
+        f.write(json.dumps({"n": used + 1, "t": round(time.time() - s["first_act_at"], 1), "actions": actions, "results": resp["results"]}) + "\n")
+    p = save_shot(d, resp, "zoom" if resp.get("zoomed") else None)
+    left = s["max_steps"] - used - 1
+    warn = ""
+    if left in (20, 10, 5) or (s["minutes_budget"] - mins) < 6:
+        warn = "\nNOTE: the budget is almost spent. Write your notes now."
+    print("%s | did: %s\nscreen: %s (%dx%d)%s%s" % (budget_line(d, s), "; ".join(resp["results"]), p, resp["w"], resp["h"],
+                                                   " [close-up, not the full screen]" if resp.get("zoomed") else "", warn))
+
+
+def cmd_note(d, argv):
+    s = load(d)
+    kind, sev, text = argv[0], int(argv[1]), " ".join(argv[2:])
+    if kind not in ("thought", "confusion", "blocker", "bug", "good"):
+        raise SystemExit("kind must be thought, confusion, blocker, bug or good")
+    t0 = s.get("first_act_at")
+    with open(os.path.join(d, "notes.jsonl"), "a") as f:
+        f.write(json.dumps({"step": steps_done(d), "t": round(time.time() - t0, 1) if t0 else 0, "kind": kind, "severity": sev, "text": text}, ensure_ascii=False) + "\n")
+    print("noted")
+
+
+LOG_CMDS = {
+    "Darwin": "cd ~ && tar czf /tmp/evidence.tgz --ignore-failed-read Library/Logs/DiagnosticReports $(ls -d Library/Logs/* 2>/dev/null | grep -v -E 'DiagnosticReports|Homebrew|CoreSimulator|JetBrains' | head -40) 2>/dev/null; ls -la /tmp/evidence.tgz",
+    "Linux": "cd ~ && tar czf /tmp/evidence.tgz --ignore-failed-read $(find .config .local/share .cache -maxdepth 3 \\( -name '*.log' -o -name logs \\) -newer $GITHUB_WORKSPACE/out/facts.txt 2>/dev/null | head -60) .xsession-errors 2>/dev/null; ls -la /tmp/evidence.tgz",
+    "Windows": "cd \"$USERPROFILE\" && tar czf /tmp/evidence.tgz $(find AppData/Roaming AppData/Local -maxdepth 4 \\( -name '*.log' -o -name logs \\) -newer \"$GITHUB_WORKSPACE/out/facts.txt\" 2>/dev/null | grep -v -i -E 'Microsoft|Packages|Temp/' | head -60) 2>/dev/null; ls -la /tmp/evidence.tgz",
+}
+
+
+def cmd_finish(d, argv):
+    s = load(d)
+    status = " ".join(argv)[:500]
+    try:
+        http(s, "POST", "/finish", {"status": status}, tries=2)
+    except SystemExit as e:
+        print("finish: %s" % e)
+    ev = os.path.join(d, "evidence")
+    os.makedirs(ev, exist_ok=True)
+    try:
+        sysname = (s.get("info") or {}).get("system", "")
+        r = http(s, "POST", "/exec", {"cmd": "cat \"$GITHUB_WORKSPACE/out/facts.txt\"", "bash": True}, role="operator", tries=2)
+        open(os.path.join(ev, "facts.txt"), "w").write(r.get("out", ""))
+        if sysname in LOG_CMDS:
+            http(s, "POST", "/exec", {"cmd": LOG_CMDS[sysname], "bash": True, "timeout": 120}, role="operator", tries=2)
+            remote = "/tmp/evidence.tgz" if sysname != "Windows" else None
+            if sysname == "Windows":
+                r = http(s, "POST", "/exec", {"cmd": "cygpath -w /tmp/evidence.tgz", "bash": True}, role="operator", tries=2)
+                remote = r.get("out", "").strip()
+            if remote:
+                from urllib.parse import quote
+                b = http(s, "GET", "/file?path=" + quote(remote), role="operator", raw=True, tries=2)
+                open(os.path.join(ev, "app-logs.tgz"), "wb").write(b)
+        b = http(s, "GET", "/frames", role="operator", raw=True, tries=2, timeout=300)
+        open(os.path.join(ev, "frames.tar"), "wb").write(b)
+    except SystemExit as e:
+        print("evidence: %s" % e)
+    try:
+        http(s, "POST", "/shutdown", {}, role="operator", tries=2)
+    except SystemExit:
+        pass
+    s["finished"] = time.time()
+    s["status"] = status
+    save(d, s)
+    print("finished. steps: %d" % steps_done(d))
+
+
+def cmd_op(d, argv):
+    s = load(d)
+    if argv[0] == "exec":
+        r = http(s, "POST", "/exec", {"cmd": argv[1], "bash": True, "timeout": float(argv[2]) if len(argv) > 2 else 120}, role="operator")
+        sys.stdout.write(r.get("out", ""))
+        if r.get("err"):
+            sys.stderr.write(r["err"])
+        sys.exit(0 if r.get("rc") == 0 else 1)
+    if argv[0] == "file":
+        from urllib.parse import quote
+        b = http(s, "GET", "/file?path=" + quote(argv[1]), role="operator", raw=True)
+        open(argv[2], "wb").write(b)
+        print("%d bytes" % len(b))
+        return
+    if argv[0] == "shutdown":
+        print(http(s, "POST", "/shutdown", {}, role="operator"))
+        return
+    raise SystemExit("op: exec | file | shutdown")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 3:
+        print(__doc__)
+        sys.exit(2)
+    c, d, rest = sys.argv[1], os.path.abspath(sys.argv[2]), sys.argv[3:]
+    {"start": lambda: cmd_start(d), "look": lambda: cmd_look(d), "act": lambda: cmd_act(d, rest), "note": lambda: cmd_note(d, rest),
+     "finish": lambda: cmd_finish(d, rest), "op": lambda: cmd_op(d, rest)}.get(c, lambda: (print(__doc__), sys.exit(2)))()

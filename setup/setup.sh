@@ -1,0 +1,63 @@
+#!/bin/bash
+# Machine setup for one blind test session.
+# A clean GitHub runner is not a home computer. Where it can, this script puts the home behaviour back
+# (Gatekeeper on, quarantine flag on downloads, a login password, a microphone) and writes what it found to out/facts.txt.
+set -u
+OS="$(uname -s)"; ROOT="$PWD"; OUT="$ROOT/out"; mkdir -p "$OUT"
+FACTS="$OUT/facts.txt"; : > "$FACTS"
+note() { echo "$*" | tee -a "$FACTS"; }
+
+python -m pip install --quiet --disable-pip-version-check pyautogui pillow pyperclip || { echo "pip failed"; exit 1; }
+
+case "$OS" in
+Darwin)
+  note "os: macOS $(sw_vers -productVersion) $(uname -m)"
+  note "gatekeeper before: $(spctl --status 2>&1 | tr '\n' ' ')"
+  note "quarantine default before: $(defaults read com.apple.LaunchServices LSQuarantine 2>&1 | tail -1)"
+  sudo spctl --global-enable >/dev/null 2>&1 || sudo spctl --master-enable >/dev/null 2>&1
+  defaults delete com.apple.LaunchServices LSQuarantine >/dev/null 2>&1
+  note "gatekeeper after: $(spctl --status 2>&1 | tr '\n' ' ')"
+  note "quarantine default after: $(defaults read com.apple.LaunchServices LSQuarantine 2>&1 | tail -1)"
+  note "sip: $(csrutil status 2>&1)"
+  note "display: $(system_profiler SPDisplaysDataType 2>/dev/null | grep -E 'Resolution' | head -1 | xargs)"
+  if [ "${AUDIO:-yes}" = yes ]; then
+    export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1
+    { brew install --cask blackhole-2ch; brew install switchaudio-osx
+      sudo launchctl kickstart -kp system/com.apple.audio.coreaudiod || sudo killall coreaudiod; sleep 4
+      SwitchAudioSource -t input -s "BlackHole 2ch"; SwitchAudioSource -t output -s "BlackHole 2ch"; } >"$OUT/audio.log" 2>&1
+    note "audio devices: $(SwitchAudioSource -a 2>&1 | tr '\n' ';')"
+    note "audio input: $(SwitchAudioSource -c -t input 2>&1)"
+    if SwitchAudioSource -a 2>/dev/null | grep -q "BlackHole 2ch"; then echo 'export MIC_PLAY_DEVICE="BlackHole 2ch"' >> "$OUT/env.sh"; fi
+  fi
+  if sudo dscl . -passwd "/Users/$USER" "$MACHINE_PASSWORD" 2>>"$OUT/audio.log"; then note "password: set"; else note "password: NOT set"; fi
+  mkdir -p "$HOME/Documents" "$HOME/Movies"
+  cp fixtures/documents/* "$HOME/Documents/" 2>/dev/null
+  DOCS="$HOME/Documents"; VID="$HOME/Movies"
+  note "browsers: $(ls -d /Applications/Safari.app '/Applications/Google Chrome.app' /Applications/Firefox.app '/Applications/Microsoft Edge.app' 2>/dev/null | xargs -n1 basename | tr '\n' ' ')"
+  ;;
+Linux)
+  note "os: $(. /etc/os-release; echo "$PRETTY_NAME") $(uname -m)"
+  sudo apt-get update -qq >/dev/null 2>&1
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq xvfb xfce4 xfce4-terminal dbus-x11 pulseaudio pulseaudio-utils \
+    espeak-ng xclip x11-utils x11-xserver-utils python3-tk mousepad >"$OUT/apt.log" 2>&1 || note "apt: FAILED (see apt.log)"
+  note "libfuse2: $(dpkg -l 2>/dev/null | grep -E '^ii +libfuse2' | awk '{print $2}' | tr '\n' ' ')"
+  note "userns restriction: $(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>&1)"
+  note "browsers: $(command -v firefox google-chrome chromium chromium-browser 2>/dev/null | tr '\n' ' ')"
+  mkdir -p "$HOME/Documents" "$HOME/Videos" "$HOME/Downloads" "$HOME/Desktop"
+  cp fixtures/documents/* "$HOME/Documents/" 2>/dev/null
+  DOCS="$HOME/Documents"; VID="$HOME/Videos"
+  ;;
+*)
+  powershell -NoProfile -ExecutionPolicy Bypass -File setup/windows.ps1 "$FACTS"
+  DOCS="$USERPROFILE/Documents"; VID="$USERPROFILE/Videos"
+  mkdir -p "$DOCS" "$VID"
+  cp fixtures/documents/* "$DOCS/" 2>/dev/null
+  ;;
+esac
+
+# A long video with a speaker (public domain), for the video app only. Too large for the repository.
+if [ -n "${VIDEO_URL:-}" ]; then
+  if curl -fsSL --retry 3 --max-time 600 -o "$VID/town-hall-talk.mp4" "$VIDEO_URL"; then note "video: $(du -h "$VID/town-hall-talk.mp4" | cut -f1)"; else note "video: DOWNLOAD FAILED"; fi
+fi
+note "documents: $(ls "$DOCS" 2>/dev/null | tr '\n' ';')"
+exit 0

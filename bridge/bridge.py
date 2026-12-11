@@ -1,0 +1,433 @@
+#!/usr/bin/env python3
+"""Screen bridge for one blind test session.
+
+Runs on the test machine (a clean GitHub runner). A remote tester sees the screen and uses the mouse and
+keyboard through it. Nothing else: the tester gets no shell and no files.
+
+Two tokens, both HMAC-SHA256 of the session id with BRIDGE_SECRET:
+  agent token    -> /info, /act, /finish          (screen, mouse, keyboard, voice)
+  operator token -> /exec, /file, /frames, /shutdown  (harness only: evidence and clean-up)
+"""
+import base64
+import hashlib
+import hmac
+import io
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+SYS = platform.system()  # Darwin | Windows | Linux
+SECRET = os.environ["BRIDGE_SECRET"].encode()
+SESSION = os.environ["SESSION_ID"]
+PORT = int(os.environ.get("BRIDGE_PORT", "8765"))
+OUT = os.path.abspath(os.environ.get("BRIDGE_OUT", "out"))
+MAXW = int(os.environ.get("BRIDGE_MAXW", "1280"))
+PASSWORD = os.environ.get("MACHINE_PASSWORD", "")
+FRAME_EVERY = float(os.environ.get("BRIDGE_FRAME_EVERY", "4"))
+T0 = time.time()
+
+os.makedirs(os.path.join(OUT, "frames"), exist_ok=True)
+
+
+def tok(role):
+    return hmac.new(SECRET, (role + ":" + SESSION).encode(), hashlib.sha256).hexdigest()
+
+
+AGENT, OPERATOR = tok("agent"), tok("operator")
+
+import pyautogui  # noqa: E402
+from PIL import Image, ImageDraw, ImageGrab  # noqa: E402
+
+pyautogui.FAILSAFE = False
+pyautogui.PAUSE = 0.04
+
+LOCK = threading.Lock()       # one action list at a time
+GRAB_LOCK = threading.Lock()  # one screen grab at a time
+STATE = {"finished": False, "shutdown": False, "acts": 0, "call": None, "last_scale": 1.0}
+
+
+def log(kind, **kw):
+    kw.update(t=round(time.time() - T0, 2), kind=kind)
+    with open(os.path.join(OUT, "bridge.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(kw, ensure_ascii=False) + "\n")
+
+
+# ---------------------------------------------------------------- screen
+def grab_full():
+    """The whole screen at its real size, with the pointer drawn where the system does not draw it."""
+    with GRAB_LOCK:
+        if SYS == "Darwin":
+            p = os.path.join(OUT, "_shot_%d.png" % threading.get_ident())
+            subprocess.run(["screencapture", "-x", "-C", "-m", "-t", "png", p], timeout=40, check=True)
+            im = Image.open(p).convert("RGB")
+            im.load()
+            os.remove(p)
+            return im
+        im = ImageGrab.grab().convert("RGB")
+    try:
+        lw, _ = pyautogui.size()
+        f = im.width / float(lw)
+        x, y = pyautogui.position()
+        x, y = x * f, y * f
+        d = ImageDraw.Draw(im)
+        pts = [(x, y), (x, y + 17), (x + 4.5, y + 13), (x + 8, y + 20), (x + 10.5, y + 19), (x + 7, y + 12), (x + 12, y + 12)]
+        d.polygon(pts, fill=(0, 0, 0), outline=(255, 255, 255))
+    except Exception:
+        pass
+    return im
+
+
+def shot_bytes(maxw=MAXW, quality=78, crop=None):
+    """JPEG of the screen, at most maxw wide. Returns (bytes, width, height). crop = box in agent coordinates."""
+    im = grab_full()
+    lw, lh = pyautogui.size()
+    if crop:
+        s = STATE["last_scale"]  # agent pixel -> logical point
+        f = im.width / float(lw)  # logical point -> real pixel
+        x, y, w, h = [float(v) for v in crop]
+        box = (int(x * s * f), int(y * s * f), int((x + w) * s * f), int((y + h) * s * f))
+        box = (max(0, box[0]), max(0, box[1]), min(im.width, box[2]), min(im.height, box[3]))
+        im = im.crop(box)
+        if im.width > maxw:
+            im = im.resize((maxw, int(im.height * maxw / im.width)), Image.LANCZOS)
+    else:
+        if im.width > maxw:
+            im = im.resize((maxw, int(round(im.height * maxw / float(im.width)))), Image.LANCZOS)
+        STATE["last_scale"] = lw / float(im.width)
+    b = io.BytesIO()
+    im.save(b, "JPEG", quality=quality, optimize=True)
+    return b.getvalue(), im.width, im.height
+
+
+def sampler():
+    """A frame every few seconds, so a reviewer can see what happened between the tester's own looks."""
+    n = 0
+    while not STATE["shutdown"]:
+        try:
+            data, _, _ = shot_bytes(maxw=960, quality=45)
+            n += 1
+            with open(os.path.join(OUT, "frames", "%05d_%06d.jpg" % (n, int(time.time() - T0))), "wb") as f:
+                f.write(data)
+        except Exception as e:  # the session must not stop for a missed frame
+            log("frame_error", error=str(e)[:200])
+        time.sleep(FRAME_EVERY)
+
+
+# ---------------------------------------------------------------- input
+KEYS = {
+    "cmd": "command", "command": "command", "ctrl": "ctrl", "control": "ctrl", "alt": "alt", "option": "option",
+    "opt": "option", "shift": "shift", "win": "win", "windows": "win", "super": "win", "meta": "win",
+    "enter": "enter", "return": "enter", "esc": "esc", "escape": "esc", "del": "delete", "delete": "delete",
+    "backspace": "backspace", "space": "space", "tab": "tab", "pgdn": "pagedown", "pgup": "pageup",
+    "pagedown": "pagedown", "pageup": "pageup", "fn": "fn", "capslock": "capslock",
+}
+
+
+def keyname(k):
+    k = k.strip().lower()
+    k = KEYS.get(k, k)
+    if SYS != "Darwin" and k == "command":
+        k = "win"
+    if SYS != "Darwin" and k == "option":
+        k = "alt"
+    return k
+
+
+def to_screen(x, y):
+    s = STATE["last_scale"]
+    return int(round(float(x) * s)), int(round(float(y) * s))
+
+
+def type_text(text):
+    if all(32 <= ord(c) < 127 or c in "\n\t" for c in text):
+        pyautogui.write(text, interval=0.012)
+        return
+    import pyperclip
+    pyperclip.copy(text)
+    time.sleep(0.15)
+    pyautogui.hotkey("command" if SYS == "Darwin" else "ctrl", "v")
+
+
+def speak(text, voice=None):
+    """The tester says something aloud. The machine's microphone hears it."""
+    text = str(text)[:1200]
+    try:
+        if SYS == "Darwin":
+            cmd = ["say"]
+            if voice:
+                cmd += ["-v", voice]
+            dev = os.environ.get("MIC_PLAY_DEVICE")
+            if dev:
+                cmd += ["-a", dev]
+            subprocess.run(cmd + [text], timeout=180)
+        elif SYS == "Linux":
+            wav = os.path.join(OUT, "_say_%d.wav" % threading.get_ident())
+            subprocess.run(["espeak-ng", "-s", "150", "-v", voice or "en-us", "-w", wav, text], timeout=60)
+            subprocess.run(["paplay", "--device=micsink", wav], timeout=180)
+        else:
+            ps = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                  + ("try { $s.SelectVoice('%s') } catch {}; " % voice if voice else "")
+                  + "$s.Rate = 0; $s.Speak([Console]::In.ReadToEnd())")
+            subprocess.run(["powershell", "-NoProfile", "-Command", ps], input=text.encode("utf-8"), timeout=180)
+        return "said"
+    except Exception as e:
+        return "speech failed: %s" % str(e)[:160]
+
+
+CALL_SCRIPT = [
+    ("a", "Hi, thanks for joining. Can you hear me okay?"),
+    ("b", "Yes, I can hear you. Thanks for making the time today."),
+    ("a", "Great. So, we are looking for someone to lead our customer onboarding. Can you tell me about a time you improved an onboarding process?"),
+    ("b", "Sure. Give me one second to think about the best example."),
+    ("a", "Take your time. I would also like to hear which numbers you used to measure the result."),
+    ("a", "While you think, here is some context. Our new customers take fourteen days to finish setup, and thirty percent of them stop before the end."),
+    ("a", "We want to cut that time in half by the end of March. What would you do in your first thirty days?"),
+    ("b", "That is a good question."),
+    ("a", "One more thing. The budget for tools is five thousand dollars a quarter, and the team is three people. How would you spend it?"),
+    ("a", "And finally, what questions do you have for me about the role or the team?"),
+]
+VOICES = {
+    "Darwin": {"a": "Samantha", "b": "Daniel"},
+    "Linux": {"a": "en-us+f3", "b": "en-gb+m3"},
+    "Windows": {"a": "Microsoft Zira Desktop", "b": "Microsoft David Desktop"},
+}
+
+
+def call_loop(stop):
+    """A recorded meeting: two people talk, with pauses, until the tester ends the call."""
+    i = 0
+    while not stop.is_set() and not STATE["shutdown"]:
+        who, line = CALL_SCRIPT[i % len(CALL_SCRIPT)]
+        speak(line, VOICES.get(SYS, {}).get(who))
+        i += 1
+        stop.wait(2.5 if who == "a" else 4.0)
+
+
+def do_action(a):
+    kind = a.get("a")
+    if kind == "click":
+        x, y = to_screen(a["x"], a["y"])
+        pyautogui.moveTo(x, y, duration=0.15)
+        pyautogui.click(x=x, y=y, clicks=int(a.get("count", 1)), interval=0.09, button=a.get("button", "left"))
+        return "clicked %s %d,%d" % (a.get("button", "left"), a["x"], a["y"])
+    if kind == "move":
+        x, y = to_screen(a["x"], a["y"])
+        pyautogui.moveTo(x, y, duration=0.2)
+        return "moved"
+    if kind == "drag":
+        x, y = to_screen(a["x"], a["y"])
+        x2, y2 = to_screen(a["x2"], a["y2"])
+        pyautogui.moveTo(x, y, duration=0.15)
+        pyautogui.mouseDown()
+        time.sleep(0.15)
+        pyautogui.moveTo(x2, y2, duration=float(a.get("seconds", 0.8)))
+        time.sleep(0.15)
+        pyautogui.mouseUp()
+        return "dragged"
+    if kind == "scroll":
+        if "x" in a:
+            x, y = to_screen(a["x"], a["y"])
+            pyautogui.moveTo(x, y, duration=0.1)
+        dy = int(a.get("dy", -5))
+        step = 1 if dy > 0 else -1
+        for _ in range(abs(dy)):
+            pyautogui.scroll(step * (120 if SYS == "Windows" else 3 if SYS == "Linux" else 4))
+            time.sleep(0.03)
+        return "scrolled %d" % dy
+    if kind == "type":
+        type_text(str(a["text"]))
+        return "typed %d characters" % len(str(a["text"]))
+    if kind == "key":
+        keys = [keyname(k) for k in str(a["keys"]).split("+")]
+        pyautogui.hotkey(*keys, interval=0.05)
+        return "pressed " + "+".join(keys)
+    if kind == "hold":
+        keys = [keyname(k) for k in str(a["keys"]).split("+")]
+        for k in keys:
+            pyautogui.keyDown(k)
+        try:
+            time.sleep(0.35)
+            r = speak(a["say"]) if a.get("say") else None
+            time.sleep(min(float(a.get("seconds", 0.4 if a.get("say") else 2)), 60))
+        finally:
+            for k in reversed(keys):
+                pyautogui.keyUp(k)
+        return "held " + "+".join(keys) + (" and " + r if r else "")
+    if kind == "say":
+        return speak(a["text"])
+    if kind == "wait":
+        time.sleep(min(float(a.get("seconds", 2)), 60))
+        return "waited"
+    if kind == "password":
+        if not PASSWORD:
+            return "this computer has no password"
+        type_text(PASSWORD)
+        return "typed the computer's password"
+    if kind == "call_start":
+        if STATE["call"] is None:
+            stop = threading.Event()
+            threading.Thread(target=call_loop, args=(stop,), daemon=True).start()
+            STATE["call"] = stop
+        return "the call is running: the other person talks now"
+    if kind == "call_stop":
+        if STATE["call"] is not None:
+            STATE["call"].set()
+            STATE["call"] = None
+        return "the call ended"
+    if kind == "zoom":
+        return "zoom"
+    raise ValueError("unknown action %r" % kind)
+
+
+def run_actions(actions, settle=0.9):
+    results, crop = [], None
+    with LOCK:
+        for a in actions[:12]:
+            try:
+                r = do_action(a)
+                if a.get("a") == "zoom":
+                    crop = (a["x"], a["y"], a["w"], a["h"])
+                results.append(r)
+            except Exception as e:
+                results.append("FAILED %s: %s" % (a.get("a"), str(e)[:200]))
+                break
+        STATE["acts"] += 1
+        time.sleep(settle)
+        if crop:
+            data, w, h = shot_bytes(crop=crop, quality=88)
+        else:
+            data, w, h = shot_bytes()
+    log("act", n=STATE["acts"], actions=[{k: (v if k != "text" or len(str(v)) < 300 else str(v)[:300] + "...") for k, v in a.items()} for a in actions], results=results)
+    return {"ok": True, "n": STATE["acts"], "results": results, "w": w, "h": h, "zoomed": bool(crop),
+            "elapsed": int(time.time() - T0), "jpeg_b64": base64.b64encode(data).decode()}
+
+
+# ---------------------------------------------------------------- http
+class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def send(self, code, body, ctype="application/json"):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body).encode()
+        elif isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def role(self):
+        got = (self.headers.get("Authorization") or "").replace("Bearer ", "").strip()
+        if hmac.compare_digest(got, OPERATOR):
+            return "operator"
+        if hmac.compare_digest(got, AGENT):
+            return "agent"
+        return None
+
+    def body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return json.loads(self.rfile.read(n) or b"{}") if n else {}
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        if u.path == "/health":
+            return self.send(200, "ok", "text/plain")
+        role = self.role()
+        if not role:
+            return self.send(401, {"error": "no"})
+        if u.path == "/info":
+            lw, lh = pyautogui.size()
+            return self.send(200, {"session": SESSION, "system": SYS, "release": platform.platform(), "machine": platform.machine(),
+                                   "screen": [lw, lh], "elapsed": int(time.time() - T0), "acts": STATE["acts"],
+                                   "finished": STATE["finished"]})
+        if role != "operator":
+            return self.send(403, {"error": "operator only"})
+        if u.path == "/frames":
+            b = io.BytesIO()
+            with tarfile.open(fileobj=b, mode="w") as t:
+                t.add(os.path.join(OUT, "frames"), arcname="frames")
+                if os.path.exists(os.path.join(OUT, "bridge.jsonl")):
+                    t.add(os.path.join(OUT, "bridge.jsonl"), arcname="bridge.jsonl")
+            return self.send(200, b.getvalue(), "application/x-tar")
+        if u.path == "/file":
+            p = parse_qs(u.query).get("path", [""])[0]
+            if not os.path.isfile(p):
+                return self.send(404, {"error": "no file"})
+            with open(p, "rb") as f:
+                return self.send(200, f.read(60 * 1024 * 1024), "application/octet-stream")
+        return self.send(404, {"error": "not found"})
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        role = self.role()
+        if not role:
+            return self.send(401, {"error": "no"})
+        try:
+            req = self.body()
+        except Exception:
+            return self.send(400, {"error": "bad json"})
+        if u.path == "/act":
+            if STATE["finished"] and role != "operator":
+                return self.send(409, {"error": "the session is finished"})
+            rid = req.get("id")
+            if rid and STATE.get("last_id") == rid and STATE.get("last_resp"):
+                return self.send(200, STATE["last_resp"])  # the same request sent again after a lost answer
+            try:
+                resp = run_actions(req.get("actions") or [], float(req.get("settle", 0.9)))
+                STATE["last_id"], STATE["last_resp"] = rid, resp
+                return self.send(200, resp)
+            except Exception as e:
+                log("act_error", error=str(e)[:400])
+                return self.send(500, {"error": str(e)[:400]})
+        if u.path == "/finish":
+            STATE["finished"] = True
+            if STATE["call"] is not None:
+                STATE["call"].set()
+            log("finish", status=str(req.get("status", ""))[:500])
+            return self.send(200, {"ok": True})
+        if role != "operator":
+            return self.send(403, {"error": "operator only"})
+        if u.path == "/exec":
+            try:
+                p = subprocess.run(req["cmd"], shell=True, capture_output=True, timeout=float(req.get("timeout", 120)),
+                                   executable=(shutil.which("bash") if SYS != "Windows" or req.get("bash") else None))
+                return self.send(200, {"rc": p.returncode, "out": p.stdout.decode("utf-8", "replace")[-200000:],
+                                       "err": p.stderr.decode("utf-8", "replace")[-20000:]})
+            except Exception as e:
+                return self.send(200, {"rc": -1, "out": "", "err": str(e)[:2000]})
+        if u.path == "/shutdown":
+            STATE["finished"] = STATE["shutdown"] = True
+            open(os.path.join(OUT, "finished"), "w").write("done\n")
+            return self.send(200, {"ok": True})
+        return self.send(404, {"error": "not found"})
+
+
+if __name__ == "__main__":
+    try:
+        data, w, h = shot_bytes()
+        log("start", system=SYS, screen=list(pyautogui.size()), shot=[w, h], bytes=len(data))
+        print("bridge: first screenshot %dx%d, %d bytes" % (w, h, len(data)), flush=True)
+    except Exception as e:
+        print("bridge: FIRST SCREENSHOT FAILED: %s" % e, flush=True)
+        log("start_error", error=str(e)[:500])
+    threading.Thread(target=sampler, daemon=True).start()
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    print("bridge: listening on 127.0.0.1:%d" % PORT, flush=True)
+    limit = float(os.environ.get("SESSION_MINUTES", "75")) * 60
+    while not STATE["shutdown"] and time.time() - T0 < limit:
+        time.sleep(1)
+    open(os.path.join(OUT, "finished"), "w").write("done\n")
+    print("bridge: stop after %d s, %d action lists" % (time.time() - T0, STATE["acts"]), flush=True)

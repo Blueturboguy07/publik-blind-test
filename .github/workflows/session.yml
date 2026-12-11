@@ -1,0 +1,66 @@
+# One blind test session: a clean machine with a screen bridge. A remote tester sees the screen and uses the
+# mouse and the keyboard. The run uploads nothing except the public tunnel address. Screenshots stay with the tester.
+name: session
+run-name: ${{ inputs.session_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      session_id:
+        description: Unique name of the session
+        required: true
+      runner:
+        description: macos-26, macos-15-intel, windows-2025, ubuntu-24.04 or ubuntu-24.04-arm
+        required: true
+      start_url:
+        description: The page the browser opens at the start
+        required: true
+      minutes:
+        description: Time limit of the session
+        default: '75'
+      audio:
+        description: Set up a virtual microphone (yes or no)
+        default: 'yes'
+      video_url:
+        description: Optional long video to put in the Videos folder
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  session:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 110
+    env:
+      SESSION_ID: ${{ inputs.session_id }}
+      START_URL: ${{ inputs.start_url }}
+      SESSION_MINUTES: ${{ inputs.minutes }}
+      AUDIO: ${{ inputs.audio }}
+      VIDEO_URL: ${{ inputs.video_url }}
+      MACHINE_PASSWORD: home-computer-1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Virtual microphone (Windows)
+        if: runner.os == 'Windows' && inputs.audio == 'yes'
+        continue-on-error: true
+        uses: LABSN/sound-ci-helpers@v1.0.5
+      - name: Machine setup
+        shell: bash
+        run: bash setup/setup.sh
+      - name: Screen bridge and tunnel
+        shell: bash
+        env:
+          BRIDGE_SECRET: ${{ secrets.BRIDGE_SECRET }}
+        run: bash setup/start.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: url-${{ inputs.session_id }}
+          path: out/url.txt
+          retention-days: 1
+      - name: Session
+        shell: bash
+        run: bash setup/hold.sh
