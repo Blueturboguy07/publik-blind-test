@@ -15,6 +15,7 @@ You may read only the files in the session folder. Do not read source code. Do n
 | `actions.jsonl` | Each step: the actions and their results |
 | `shots/NNNN.jpg` | The screen after step NNNN (`-look` = an extra look, `-zoom` = a close-up) |
 | `evidence/facts.txt` | What the test computer is (system, security settings, audio, browsers) |
+| `evidence/speech.txt` | Each thing that was said aloud: time, who (`tester` = the tester spoke, `call:other` = the other person on the call, `call:you` = short filler lines of the tester's own person), the words |
 | `evidence/frames.tar` | A frame every 4 seconds for the whole session (`frames/NNNNN_SECONDS.jpg`) |
 | `evidence/app-logs.tgz` | App logs and crash reports from the test computer (can be missing) |
 
@@ -46,6 +47,8 @@ You may read only the files in the session folder. Do not read source code. Do n
 - The tester cannot use Google, GitHub or Apple sign-in, cannot read email and has no payment card.
 - Linux runs the Xfce desktop on a virtual display. There is no graphics card on any machine.
 - A window about "Python", "GitHub", "runner" or "cloudflared" belongs to the test harness.
+- On Linux, `sudo` asks for no password. A home PC asks for one.
+- A screenshot can show an answer that is still being written. Check the next screenshot before you call text broken.
 - The test accounts are `blind.tester.a@example.com` (has credit) and `blind.tester.b@example.com` (no credit, as a new person).
 
 A thing that a home user would also meet is NOT a set-up effect. Examples: an AppImage that does not start on

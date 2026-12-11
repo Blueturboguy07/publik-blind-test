@@ -316,6 +316,8 @@ def cmd_finish(d, argv):
         sysname = (s.get("info") or {}).get("system", "")
         r = http(s, "POST", "/exec", {"cmd": "cat \"$GITHUB_WORKSPACE/out/facts.txt\"", "bash": True}, role="operator", tries=2)
         open(os.path.join(ev, "facts.txt"), "w").write(r.get("out", ""))
+        r = http(s, "POST", "/exec", {"cmd": "cat \"$GITHUB_WORKSPACE/out/speech.log\" 2>/dev/null", "bash": True}, role="operator", tries=2)
+        open(os.path.join(ev, "speech.txt"), "w").write(r.get("out", ""))
         if sysname in LOG_CMDS:
             http(s, "POST", "/exec", {"cmd": LOG_CMDS[sysname], "bash": True, "timeout": 120}, role="operator", tries=2)
             remote = "/tmp/evidence.tgz" if sysname != "Windows" else None

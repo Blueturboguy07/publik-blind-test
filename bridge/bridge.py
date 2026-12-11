@@ -158,8 +158,26 @@ def type_text(text):
     pyautogui.hotkey("command" if SYS == "Darwin" else "ctrl", "v")
 
 
-def speak(text, voice=None):
-    """The tester says something aloud. The machine's microphone hears it."""
+T0 = time.time()
+
+
+def speech_log(who, text, result):
+    try:
+        with open(os.path.join(OUT, "speech.log"), "a", encoding="utf-8") as f:
+            f.write("%6.0fs  %-12s %s  [%s]\n" % (time.time() - T0, who, text, result))
+    except Exception:
+        pass
+
+
+def speak(text, voice=None, who="tester", room=False):
+    """Somebody says something aloud. The machine's microphone hears it. room=True: it also comes out of the
+    machine's speakers (the other person on a call)."""
+    r = _speak(text, voice, room)
+    speech_log(who, str(text)[:1200], r)
+    return r
+
+
+def _speak(text, voice=None, room=False):
     text = str(text)[:1200]
     try:
         if SYS == "Darwin":
@@ -173,7 +191,12 @@ def speak(text, voice=None):
         elif SYS == "Linux":
             wav = os.path.join(OUT, "_say_%d.wav" % threading.get_ident())
             subprocess.run(["espeak-ng", "-s", "150", "-v", voice or "en-us", "-w", wav, text], timeout=60)
+            # On the Mac and on Windows the virtual cable is speaker and microphone in one. Here they are two
+            # devices, so the other person's voice goes to both, as from loudspeakers in a room.
+            extra = subprocess.Popen(["paplay", "--device=speaker", wav]) if room else None
             subprocess.run(["paplay", "--device=micsink", wav], timeout=180)
+            if extra:
+                extra.wait(timeout=30)
         else:
             ps = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
                   + ("try { $s.SelectVoice('%s') } catch {}; " % voice if voice else "")
@@ -208,7 +231,9 @@ def call_loop(stop):
     i = 0
     while not stop.is_set() and not STATE["shutdown"]:
         who, line = CALL_SCRIPT[i % len(CALL_SCRIPT)]
-        speak(line, VOICES.get(SYS, {}).get(who))
+        # "a" is the other person (heard from the speakers and by the microphone). "b" is the tester's own person
+        # with short filler lines (microphone only).
+        speak(line, VOICES.get(SYS, {}).get(who), who="call:other" if who == "a" else "call:you", room=(who == "a"))
         i += 1
         stop.wait(2.5 if who == "a" else 4.0)
 
@@ -219,7 +244,8 @@ def do_action(a):
         x, y = to_screen(a["x"], a["y"])
         pyautogui.moveTo(x, y, duration=0.15)
         pyautogui.click(x=x, y=y, clicks=int(a.get("count", 1)), interval=0.09, button=a.get("button", "left"))
-        return "clicked %s %d,%d" % (a.get("button", "left"), a["x"], a["y"])
+        n = int(a.get("count", 1))
+        return "%sclicked %s %d,%d" % ({2: "double-", 3: "triple-"}.get(n, ""), a.get("button", "left"), a["x"], a["y"])
     if kind == "move":
         x, y = to_screen(a["x"], a["y"])
         pyautogui.moveTo(x, y, duration=0.2)
