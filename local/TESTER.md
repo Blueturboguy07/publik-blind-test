@@ -44,6 +44,8 @@ Actions:
 - `say "words"`: you say the words aloud. The computer's microphone hears you.
 - `hold KEYS say "words"`: you hold the keys down, say the words, then let go. `hold KEYS 3` holds for 3 seconds.
 - `call_start`: your call starts and the other person talks (use it only if your session card says you have a call). `call_stop` ends it.
+  While the call runs, each result line that starts with `YOU HEAR` gives the words that the other person said since
+  your last step. You hear them as on a real call. The app must get them by itself, from the computer's sound.
 - `password`: types this computer's own login password (not your publik password).
 - `note <kind> <0-3> "text"`: writes a note about the screen that you saw last. Put it first in the command,
   before the next actions: `note confusion 1 "The big button says X. I expected Y. (0012.jpg)" then click 400 300 then wait 3`.
@@ -92,7 +94,11 @@ These are not the app's fault. Do not report them as app problems.
   email and password on your session card. Never ask for an email code.
 - Never type card numbers or payment details. You have no card with you. If a screen asks for a card, read it,
   write what you think about it, and look for a way to continue without it.
-- On the Mac there are no password dialogs.
+- On the Mac, a change in System Settings (for example a switch in Privacy & Security) needs no password on this
+  computer. It works as if you had used Touch ID. If a box asks for the computer's password, use the `password`
+  action one time. If the box stays, write a `thought` note that starts with "SETUP?" and go on.
+- Other testers use the same publik account on other computers at the same time. Other computers and other
+  activity in the account's lists come from them. That is not a problem of the app.
 - Leave alone any window or message that is clearly about "GitHub", "runner", "Python" or "cloudflared". Never close it.
 - If you are not sure whether a thing comes from the set-up, write a `thought` note that starts with "SETUP?".
 

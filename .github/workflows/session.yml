@@ -26,7 +26,7 @@ on:
         default: ''
       tunnel:
         description: Tunnel providers to try, in order
-        default: 'cloudflare localhostrun pinggy'
+        default: 'cloudflare pinggy localhostrun'
 
 permissions:
   contents: read

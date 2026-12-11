@@ -9,6 +9,8 @@ Two tokens, both HMAC-SHA256 of the session id with BRIDGE_SECRET:
   operator token -> /exec, /file, /frames, /shutdown  (harness only: evidence and clean-up)
 """
 import base64
+import re
+import glob
 import hashlib
 import hmac
 import io
@@ -120,7 +122,134 @@ def sampler():
                 f.write(data)
         except Exception as e:  # the session must not stop for a missed frame
             log("frame_error", error=str(e)[:200])
+        try:
+            unprotect_windows()
+            if n % 10 == 1:
+                collect_logs()
+        except Exception as e:
+            log("helper_error", error=str(e)[:200])
         time.sleep(FRAME_EVERY)
+
+
+# ---------------------------------------------------------------- evidence: app logs
+LOG_PATTERNS = {
+    "Darwin": ["Library/Logs/*", "Library/Logs/*/*", "Library/Logs/*/*/*", "Library/Application Support/*/logs/*",
+               "Library/Application Support/*/logs/*/*", "Library/Application Support/*/*.log"],
+    "Linux": [".config/*/logs/*", ".config/*/logs/*/*", ".config/*/*.log", ".local/share/*/logs/*", ".local/share/*/logs/*/*",
+              ".local/share/*/*.log", ".cache/*/logs/*", ".cache/*/*.log", ".xsession-errors"],
+    "Windows": ["AppData/Roaming/*/logs/*", "AppData/Roaming/*/logs/*/*", "AppData/Roaming/*/*.log", "AppData/Local/*/logs/*",
+                "AppData/Local/*/logs/*/*", "AppData/Local/*/*.log", "AppData/Local/CrashDumps/*"],
+}
+LOG_SKIP = re.compile(r"Microsoft|Packages|[/\\]Temp[/\\]|Homebrew|CoreSimulator|JetBrains|gvfs|actions-runner|hosted-compute|[/\\]pip[/\\]|npm-cache|Google[/\\]Chrome|Mozilla|Edge", re.I)
+
+
+def collect_logs():
+    """Copies the log files and crash reports that apps wrote during the session. It runs all through the session,
+    because an uninstaller can delete them."""
+    home = os.path.expanduser("~")
+    dst = os.path.join(OUT, "applogs")
+    n = 0
+    for pat in LOG_PATTERNS.get(SYS, []):
+        for f in glob.glob(os.path.join(home, pat)):
+            try:
+                if not os.path.isfile(f) or LOG_SKIP.search(f):
+                    continue
+                st = os.stat(f)
+                if st.st_mtime < T0 - 5 or st.st_size == 0:
+                    continue
+                to = os.path.join(dst, os.path.relpath(f, home))
+                if os.path.exists(to) and os.path.getmtime(to) >= st.st_mtime:
+                    continue
+                os.makedirs(os.path.dirname(to), exist_ok=True)
+                with open(f, "rb") as src:
+                    if st.st_size > 2000000:
+                        src.seek(-2000000, 2)
+                    data = src.read()
+                with open(to, "wb") as o:
+                    o.write(data)
+                os.utime(to, (st.st_atime, st.st_mtime))
+                n += 1
+                if n >= 80:
+                    return
+            except Exception:
+                pass
+
+
+# ---------------------------------------------------------------- windows that hide from screen capture
+UNPROTECTED = {}
+
+
+def unprotect_windows():
+    """Windows only. An app can keep its window out of every screenshot (display affinity). A person at the screen
+    sees that window; the test camera does not. This sets the affinity of such a window back to normal, from inside
+    the app's own process, so that the camera sees what a person sees. It changes nothing else in the app."""
+    if SYS != "Windows":
+        return
+    import ctypes
+    import struct
+    from ctypes import wintypes
+    u32 = ctypes.WinDLL("user32", use_last_error=True)
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.VirtualAllocEx.restype = ctypes.c_void_p
+    k32.VirtualAllocEx.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_size_t, wintypes.DWORD, wintypes.DWORD]
+    k32.WriteProcessMemory.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+    k32.CreateRemoteThread.restype = wintypes.HANDLE
+    k32.CreateRemoteThread.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p]
+    k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k32.VirtualFreeEx.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_size_t, wintypes.DWORD]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.IsWow64Process.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
+    u32.GetWindowDisplayAffinity.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd, _):
+        aff = wintypes.DWORD(0)
+        if u32.GetWindowDisplayAffinity(hwnd, ctypes.byref(aff)) and aff.value != 0:
+            found.append(hwnd)
+        return True
+
+    u32.EnumWindows(each, 0)
+    fn = ctypes.cast(u32.SetWindowDisplayAffinity, ctypes.c_void_p).value
+    me = os.getpid()
+    for hwnd in found:
+        pid = wintypes.DWORD(0)
+        u32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+        if not pid.value or pid.value == me:
+            continue
+        key = (pid.value, int(hwnd or 0))
+        UNPROTECTED[key] = UNPROTECTED.get(key, 0) + 1
+        if UNPROTECTED[key] > 40:  # do not fight an app forever
+            continue
+        h = k32.OpenProcess(0x1F0FFF, False, pid.value)
+        if not h:
+            continue
+        try:
+            wow = wintypes.BOOL(0)
+            k32.IsWow64Process(h, ctypes.byref(wow))
+            if wow.value:
+                continue  # a 32-bit app: leave it alone
+            # sub rsp,28h; mov rcx,hwnd; xor edx,edx; mov rax,SetWindowDisplayAffinity; call rax; add rsp,28h; ret
+            code = (b"\x48\x83\xEC\x28" + b"\x48\xB9" + struct.pack("<Q", int(hwnd)) + b"\x31\xD2" + b"\x48\xB8"
+                    + struct.pack("<Q", fn) + b"\xFF\xD0" + b"\x48\x83\xC4\x28" + b"\xC3")
+            mem = k32.VirtualAllocEx(h, None, len(code), 0x3000, 0x40)
+            if not mem:
+                continue
+            wrote = ctypes.c_size_t(0)
+            k32.WriteProcessMemory(h, mem, code, len(code), ctypes.byref(wrote))
+            th = k32.CreateRemoteThread(h, None, 0, mem, None, 0, None)
+            if th:
+                k32.WaitForSingleObject(th, 3000)
+                k32.CloseHandle(th)
+            k32.VirtualFreeEx(h, mem, 0, 0x8000)
+            if UNPROTECTED[key] == 1:
+                log("unprotect", pid=pid.value, hwnd=int(hwnd))
+                with open(os.path.join(OUT, "facts.txt"), "a") as f:
+                    f.write("capture protection: a window of process %d keeps itself out of screenshots; the harness made it visible to the test camera\n" % pid.value)
+        finally:
+            k32.CloseHandle(h)
 
 
 # ---------------------------------------------------------------- input
@@ -158,10 +287,11 @@ def type_text(text):
     pyautogui.hotkey("command" if SYS == "Darwin" else "ctrl", "v")
 
 
-T0 = time.time()
+SPEECH = []  # what was said aloud: (who, words)
 
 
 def speech_log(who, text, result):
+    SPEECH.append((who, text))
     try:
         with open(os.path.join(OUT, "speech.log"), "a", encoding="utf-8") as f:
             f.write("%6.0fs  %-12s %s  [%s]\n" % (time.time() - T0, who, text, result))
@@ -242,9 +372,21 @@ def do_action(a):
     kind = a.get("a")
     if kind == "click":
         x, y = to_screen(a["x"], a["y"])
-        pyautogui.moveTo(x, y, duration=0.15)
-        pyautogui.click(x=x, y=y, clicks=int(a.get("count", 1)), interval=0.09, button=a.get("button", "left"))
         n = int(a.get("count", 1))
+        pyautogui.moveTo(x, y, duration=0.15)
+        if SYS == "Darwin" and n > 1 and a.get("button", "left") == "left":
+            # pyautogui sends two single clicks on macOS. The Finder opens a file only when the second click
+            # carries click count 2.
+            import Quartz
+            for i in range(1, n + 1):
+                for kind_ in (Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp):
+                    e = Quartz.CGEventCreateMouseEvent(None, kind_, (x, y), Quartz.kCGMouseButtonLeft)
+                    Quartz.CGEventSetIntegerValueField(e, Quartz.kCGMouseEventClickState, i)
+                    Quartz.CGEventPost(Quartz.kCGHIDEventTap, e)
+                    time.sleep(0.03)
+                time.sleep(0.08)
+        else:
+            pyautogui.click(x=x, y=y, clicks=n, interval=0.09, button=a.get("button", "left"))
         return "%sclicked %s %d,%d" % ({2: "double-", 3: "triple-"}.get(n, ""), a.get("button", "left"), a["x"], a["y"])
     if kind == "move":
         x, y = to_screen(a["x"], a["y"])
@@ -357,7 +499,9 @@ def run_actions(actions, settle=0.9):
         else:
             data, w, h = shot_bytes()
     log("act", n=STATE["acts"], actions=[{k: (v if k != "text" or len(str(v)) < 300 else str(v)[:300] + "...") for k, v in a.items()} for a in actions], results=results)
-    return {"ok": True, "n": STATE["acts"], "results": results, "w": w, "h": h, "zoomed": bool(crop),
+    heard = [t for who, t in SPEECH[STATE.get("heard", 0):] if who == "call:other"]
+    STATE["heard"] = len(SPEECH)
+    return {"ok": True, "n": STATE["acts"], "results": results, "w": w, "h": h, "zoomed": bool(crop), "heard": heard,
             "elapsed": int(time.time() - T0), "jpeg_b64": base64.b64encode(data).decode()}
 
 
@@ -412,6 +556,17 @@ class H(BaseHTTPRequestHandler):
                 if os.path.exists(os.path.join(OUT, "bridge.jsonl")):
                     t.add(os.path.join(OUT, "bridge.jsonl"), arcname="bridge.jsonl")
             return self.send(200, b.getvalue(), "application/x-tar")
+        if u.path == "/applogs":
+            try:
+                collect_logs()
+            except Exception:
+                pass
+            b = io.BytesIO()
+            with tarfile.open(fileobj=b, mode="w:gz") as t:
+                for name in ("applogs", "speech.log", "facts.txt", "bridge.log", "tunnel.log"):
+                    if os.path.exists(os.path.join(OUT, name)):
+                        t.add(os.path.join(OUT, name), arcname=name)
+            return self.send(200, b.getvalue(), "application/gzip")
         if u.path == "/file":
             p = parse_qs(u.query).get("path", [""])[0]
             if not os.path.isfile(p):

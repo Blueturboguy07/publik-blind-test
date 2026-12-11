@@ -12,12 +12,12 @@ You may read only the files in the session folder. Do not read source code. Do n
 |---|---|
 | `card.md` | Who the tester was and what the tester wanted |
 | `notes.jsonl` | The tester's notes, written at the moment (step, kind, severity, text) |
-| `actions.jsonl` | Each step: the actions and their results |
+| `actions.jsonl` | Each step: the actions and their results. `frame_clock` = the time of that step on the clock of the frame file names. `heard` = the words of the other person on a call |
 | `shots/NNNN.jpg` | The screen after step NNNN (`-look` = an extra look, `-zoom` = a close-up) |
 | `evidence/facts.txt` | What the test computer is (system, security settings, audio, browsers) |
 | `evidence/speech.txt` | Each thing that was said aloud: time, who (`tester` = the tester spoke, `call:other` = the other person on the call, `call:you` = short filler lines of the tester's own person), the words |
 | `evidence/frames.tar` | A frame every 4 seconds for the whole session (`frames/NNNNN_SECONDS.jpg`) |
-| `evidence/app-logs.tgz` | App logs and crash reports from the test computer (can be missing) |
+| `evidence/app-logs.tgz` | `applogs/` = log files and crash reports that apps wrote during the session (can be empty), plus the harness logs |
 
 ## What to do
 
@@ -43,7 +43,14 @@ You may read only the files in the session folder. Do not read source code. Do n
 - The computer is a cloud machine. Windows is a server edition. `facts.txt` says if SmartScreen, Gatekeeper,
   the quarantine flag and user-account control are on. A missing security warning can be a set-up effect.
 - The microphone is virtual. Speech is a synthetic voice. Speech-to-text mistakes on names are not app problems.
-- On the Apple Silicon Mac, Safari paints nothing, so Chrome is the default browser. There are no password dialogs.
+- On the Apple Silicon Mac, Safari paints nothing, so Chrome is the default browser.
+- On the Mac, a change in System Settings needs no password (the home user's password or Touch ID step is left out).
+  The name "Anka" in a password box is the test computer's user name.
+- The publik test account is shared by other test sessions at the same time. Other linked computers and other usage
+  rows in the account come from them.
+- On Windows, an app can keep its window out of screenshots ("hidden from screen share"). `facts.txt` has a line
+  "capture protection" when the harness made such a window visible for the test camera. Before that moment, the window
+  can be on the screen but not in the screenshots.
 - The tester cannot use Google, GitHub or Apple sign-in, cannot read email and has no payment card.
 - Linux runs the Xfce desktop on a virtual display. There is no graphics card on any machine.
 - A window about "Python", "GitHub", "runner" or "cloudflared" belongs to the test harness.

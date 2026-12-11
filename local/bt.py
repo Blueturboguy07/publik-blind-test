@@ -155,6 +155,9 @@ def cmd_start(d):
                 s["url"] = open(os.path.join(tmp, "url.txt")).read().strip()
                 s["ready_at"] = time.time()
                 save(d, s)
+                if "pinggy" in s["url"]:
+                    s["tunnel_deadline"] = time.time() + 47 * 60  # this provider ends a free tunnel after 60 minutes
+                    save(d, s)
                 time.sleep(8)
                 info = http(s, "GET", "/info", tries=9)
                 s["info"] = info
@@ -197,8 +200,12 @@ def parse_actions(argv):
             continue
         v, r = g[0], g[1:]
         if v == "click":
-            a = {"a": "click", "x": int(float(r[0])), "y": int(float(r[1]))}
-            for m in r[2:]:
+            # the words right, double and triple can stand before or after the two numbers
+            nums = [m for m in r if m.replace(".", "", 1).lstrip("-").isdigit()]
+            if len(nums) != 2:
+                raise SystemExit('a click is: click X Y [right|double|triple]')
+            a = {"a": "click", "x": int(float(nums[0])), "y": int(float(nums[1]))}
+            for m in r:
                 if m == "right":
                     a["button"] = "right"
                 elif m == "double":
@@ -253,6 +260,8 @@ def cmd_act(d, argv):
         save(d, s)
     used = steps_done(d)
     mins = (time.time() - s["first_act_at"]) / 60
+    if s.get("tunnel_deadline") and time.time() > s["tunnel_deadline"]:
+        mins = max(mins, s["minutes_budget"])
     if used >= s["max_steps"] or mins >= s["minutes_budget"]:
         raise SystemExit("BUDGET SPENT (%s). Write your last notes, then run: bt.py finish %s \"...\"" % (budget_line(d, s), d))
     actions = parse_actions(argv)
@@ -268,8 +277,11 @@ def cmd_act(d, argv):
         raise SystemExit("no action given")
     resp = http(s, "POST", "/act", {"actions": actions, "id": uuid.uuid4().hex})
     with open(os.path.join(d, "actions.jsonl"), "a") as f:
-        f.write(json.dumps({"n": used + 1, "t": round(time.time() - s["first_act_at"], 1), "actions": actions, "results": resp["results"]}) + "\n")
+        f.write(json.dumps({"n": used + 1, "t": round(time.time() - s["first_act_at"], 1), "frame_clock": resp.get("elapsed"),
+                            "actions": actions, "results": resp["results"], "heard": resp.get("heard") or []}) + "\n")
     p = save_shot(d, resp, "zoom" if resp.get("zoomed") else None)
+    if resp.get("heard"):
+        print("YOU HEAR (the other person on the call): " + " ... ".join(resp["heard"]))
     left = s["max_steps"] - used - 1
     warn = ""
     if left in (20, 10, 5) or (s["minutes_budget"] - mins) < 6:
@@ -296,13 +308,6 @@ def cmd_note(d, argv):
     print("noted")
 
 
-LOG_CMDS = {
-    "Darwin": "cd ~ && tar czf /tmp/evidence.tgz --ignore-failed-read Library/Logs/DiagnosticReports $(ls -d Library/Logs/* 2>/dev/null | grep -v -E 'DiagnosticReports|Homebrew|CoreSimulator|JetBrains' | head -40) 2>/dev/null; ls -la /tmp/evidence.tgz",
-    "Linux": "cd ~ && tar czf /tmp/evidence.tgz --ignore-failed-read $(find .config .local/share .cache -maxdepth 3 \\( -name '*.log' -o -name logs \\) -newer $GITHUB_WORKSPACE/out/facts.txt 2>/dev/null | head -60) .xsession-errors 2>/dev/null; ls -la /tmp/evidence.tgz",
-    "Windows": "cd \"$USERPROFILE\" && tar czf /tmp/evidence.tgz $(find AppData/Roaming AppData/Local -maxdepth 4 \\( -name '*.log' -o -name logs \\) -newer \"$GITHUB_WORKSPACE/out/facts.txt\" 2>/dev/null | grep -v -i -E 'Microsoft|Packages|Temp/' | head -60) 2>/dev/null; ls -la /tmp/evidence.tgz",
-}
-
-
 def cmd_finish(d, argv):
     s = load(d)
     status = " ".join(argv)[:500]
@@ -312,26 +317,31 @@ def cmd_finish(d, argv):
         print("finish: %s" % e)
     ev = os.path.join(d, "evidence")
     os.makedirs(ev, exist_ok=True)
-    try:
-        sysname = (s.get("info") or {}).get("system", "")
+
+    def pull(what, fn):
+        try:
+            fn()
+        except (SystemExit, Exception) as e:  # one missing piece must not lose the others
+            print("evidence (%s): %s" % (what, str(e)[:200]))
+
+    def facts():
         r = http(s, "POST", "/exec", {"cmd": "cat \"$GITHUB_WORKSPACE/out/facts.txt\"", "bash": True}, role="operator", tries=2)
         open(os.path.join(ev, "facts.txt"), "w").write(r.get("out", ""))
+
+    def speech():
         r = http(s, "POST", "/exec", {"cmd": "cat \"$GITHUB_WORKSPACE/out/speech.log\" 2>/dev/null", "bash": True}, role="operator", tries=2)
         open(os.path.join(ev, "speech.txt"), "w").write(r.get("out", ""))
-        if sysname in LOG_CMDS:
-            http(s, "POST", "/exec", {"cmd": LOG_CMDS[sysname], "bash": True, "timeout": 120}, role="operator", tries=2)
-            remote = "/tmp/evidence.tgz" if sysname != "Windows" else None
-            if sysname == "Windows":
-                r = http(s, "POST", "/exec", {"cmd": "cygpath -w /tmp/evidence.tgz", "bash": True}, role="operator", tries=2)
-                remote = r.get("out", "").strip()
-            if remote:
-                from urllib.parse import quote
-                b = http(s, "GET", "/file?path=" + quote(remote), role="operator", raw=True, tries=2)
-                open(os.path.join(ev, "app-logs.tgz"), "wb").write(b)
-        b = http(s, "GET", "/frames", role="operator", raw=True, tries=2, timeout=300)
+
+    def applogs():
+        b = http(s, "GET", "/applogs", role="operator", raw=True, tries=2, timeout=300)
+        open(os.path.join(ev, "app-logs.tgz"), "wb").write(b)
+
+    def frames():
+        b = http(s, "GET", "/frames", role="operator", raw=True, tries=2, timeout=600)
         open(os.path.join(ev, "frames.tar"), "wb").write(b)
-    except SystemExit as e:
-        print("evidence: %s" % e)
+
+    for what, fn in (("facts", facts), ("speech", speech), ("app logs", applogs), ("frames", frames)):
+        pull(what, fn)
     try:
         http(s, "POST", "/shutdown", {}, role="operator", tries=2)
     except SystemExit:

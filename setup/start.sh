@@ -114,7 +114,7 @@ tunnel_ssh() {  # tunnel_ssh NAME ADDRESS-PATTERN SSH-ARGUMENTS...
   return 1
 }
 SSHO="-o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -o ExitOnForwardFailure=yes -o ConnectTimeout=20"
-for PROVIDER in ${TUNNEL_ORDER:-cloudflare localhostrun pinggy}; do
+for PROVIDER in ${TUNNEL_ORDER:-cloudflare pinggy localhostrun}; do
   case "$PROVIDER" in
     cloudflare)   tunnel_cf && break ;;
     localhostrun) tunnel_ssh localhostrun '[a-z0-9]+(\.app)?\.lhr\.life' $SSHO -R 80:127.0.0.1:8765 nokey@localhost.run && break ;;

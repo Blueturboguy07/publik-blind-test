@@ -39,7 +39,9 @@ Darwin)
   displayplacer list 2>/dev/null | grep -E '^Resolution:' | head -1 | grep -q 1920 && echo 'export BRIDGE_MAXW=1440' >> "$OUT/env.sh"
   # The runner user's password is not known and cannot be changed (no secure token unlock). A home user types the
   # password in each "enter your password" dialog; here the same rights are given with no dialog.
-  for r in system.preferences system.preferences.security system.preferences.privacy system.privilege.admin system.install.software system.install.apple-software; do
+  # The last two names are the ones that the Privacy & Security pane checks before it changes a switch
+  # (found in the authd log: without them the pane shows "Enter your password to allow this").
+  for r in system.preferences system.preferences.security system.preferences.privacy system.preferences.accessibility system.privilege.admin system.install.software system.install.apple-software com.apple.tcc.util.admin com.apple.DiskManagement.reserveKEK system.services.directory.configure; do
     sudo security authorizationdb write "$r" allow >/dev/null 2>&1
   done
   note "password dialogs: off (rights set to allow; the runner password is unknown)"
