@@ -80,7 +80,7 @@ echo "tunnel ready"
 # The tester starts at the app's page, as after a click on the link under a video.
 case "$OS" in
   Darwin) sleep 20   # let the harness question go away first
-          open -a "Google Chrome" --args --no-first-run --no-default-browser-check "$START_URL" ;;
+          if [ -n "${MAC_BROWSER:-}" ]; then open -a "$MAC_BROWSER" --args --no-first-run --no-default-browser-check "$START_URL"; else open "$START_URL"; fi ;;
   Linux)  BR="$(command -v firefox google-chrome chromium 2>/dev/null | head -1)"; [ -n "$BR" ] && nohup "$BR" "$START_URL" >"$OUT/browser.log" 2>&1 & ;;
   *)      powershell -NoProfile -Command "Start-Process '$START_URL'" ;;
 esac

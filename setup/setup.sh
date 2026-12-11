@@ -43,6 +43,19 @@ Darwin)
   note "password dialogs: off (rights set to allow; the runner password is unknown)"
   # A home user's browser was opened before: no first-open question for the browser itself.
   xattr -dr com.apple.quarantine "/Applications/Google Chrome.app" 2>/dev/null
+  # Safari paints nothing on the Apple Silicon runner (a limit of the virtual machine), so Chrome is the default
+  # browser there. Apps that use the system web view paint correctly. The Intel runner keeps Safari.
+  if [ "$(uname -m)" = arm64 ]; then
+    brew install defaultbrowser >>"$OUT/audio.log" 2>&1
+    ( defaultbrowser chrome >/dev/null 2>&1 & )
+    for i in 1 2 3 4 5; do sleep 2
+      osascript -e 'tell application "System Events" to tell process "CoreServicesUIAgent" to click (first button of window 1 whose name contains "Chrome")' >/dev/null 2>&1 && break
+    done
+    note "default browser: $(defaultbrowser 2>/dev/null | grep '\*' | xargs) (Safari is blank on this runner)"
+    echo 'export MAC_BROWSER="Google Chrome"' >> "$OUT/env.sh"
+  else
+    note "default browser: Safari"
+  fi
   mkdir -p "$HOME/Documents" "$HOME/Movies"
   cp fixtures/documents/* "$HOME/Documents/" 2>/dev/null
   DOCS="$HOME/Documents"; VID="$HOME/Movies"
