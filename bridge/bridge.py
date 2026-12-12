@@ -183,7 +183,10 @@ UNPROTECTED = {}
 def unprotect_windows():
     """Windows only. An app can keep its window out of every screenshot (display affinity). A person at the screen
     sees that window; the test camera does not. This sets the affinity of such a window back to normal, from inside
-    the app's own process, so that the camera sees what a person sees. It changes nothing else in the app."""
+    the app's own process, so that the camera sees what a person sees. It changes nothing else in the app.
+    Off while the file ~/.bridge-keep-protection exists (operator: a test of what a screen share sees)."""
+    if os.path.exists(os.path.join(os.path.expanduser("~"), ".bridge-keep-protection")):
+        return
     if SYS == "Darwin":
         return unprotect_windows_mac()
     if SYS != "Windows":
