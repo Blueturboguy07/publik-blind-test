@@ -1,0 +1,30 @@
+name: winproxy-repro
+on: workflow_dispatch
+jobs:
+  repro:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build both clients
+        shell: pwsh
+        run: |
+          cargo build --release --manifest-path repro/winproxy/before/Cargo.toml
+          cargo build --release --manifest-path repro/winproxy/after/Cargo.toml
+      - name: Proxy in Windows settings, direct HTTPS blocked for the clients
+        shell: pwsh
+        run: |
+          Start-Process python -ArgumentList "repro/winproxy/proxy.py" -RedirectStandardOutput proxy.log -NoNewWindow
+          Start-Sleep 2
+          $k = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+          Set-ItemProperty $k ProxyEnable 1
+          Set-ItemProperty $k ProxyServer "127.0.0.1:8899"
+          foreach ($v in "before","after") {
+            $exe = (Resolve-Path "repro/winproxy/$v/target/release/proxy-$v.exe").Path
+            New-NetFirewallRule -DisplayName "block-$v" -Direction Outbound -Program $exe -RemotePort 443 -Protocol TCP -Action Block | Out-Null
+          }
+      - name: Run
+        shell: pwsh
+        run: |
+          foreach ($v in "before","after") { Write-Output "== $v"; & "repro/winproxy/$v/target/release/proxy-$v.exe" }
+          Start-Sleep 1
+          Write-Output "== proxy log"; Get-Content proxy.log

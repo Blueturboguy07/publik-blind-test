@@ -1,0 +1,8 @@
+[package]
+name = "proxy-after"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+# The same reqwest line as Iris for Windows (app/src-tauri/Cargo.toml), plus "system-proxy"
+reqwest = { version = "=0.12.28", default-features = false, features = ["native-tls", "http2", "gzip", "brotli", "deflate", "charset", "system-proxy"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
