@@ -1,5 +1,7 @@
 name: winproxy-repro
-on: workflow_dispatch
+on:
+  push:
+    branches: [repro/win-proxy]
 jobs:
   repro:
     runs-on: windows-latest
