@@ -15,8 +15,6 @@ jobs:
       - name: Proxy in Windows settings, direct HTTPS blocked for the clients
         shell: pwsh
         run: |
-          Start-Process python -ArgumentList "repro/winproxy/proxy.py" -RedirectStandardOutput proxy.log -NoNewWindow
-          Start-Sleep 2
           $k = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
           Set-ItemProperty $k ProxyEnable 1
           Set-ItemProperty $k ProxyServer "127.0.0.1:8899"
@@ -27,6 +25,9 @@ jobs:
       - name: Run
         shell: pwsh
         run: |
+          $p = Start-Process python -ArgumentList "-u","repro/winproxy/proxy.py" -RedirectStandardOutput proxy.log -RedirectStandardError proxy.err -PassThru
+          Start-Sleep 3
+          Write-Output "proxy running: $(-not $p.HasExited)"
           foreach ($v in "before","after") { Write-Output "== $v"; & "repro/winproxy/$v/target/release/proxy-$v.exe" }
           Start-Sleep 1
-          Write-Output "== proxy log"; Get-Content proxy.log
+          Write-Output "== proxy log"; Get-Content proxy.log; Get-Content proxy.err
