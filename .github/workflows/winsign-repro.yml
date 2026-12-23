@@ -1,0 +1,53 @@
+name: winsign-repro
+on:
+  push:
+    branches: [repro/winsign-spotless]
+jobs:
+  sign:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12.8' }
+      - name: Get rcodesign 0.29.0 and the Spotless ipa
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest 'https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-pc-windows-msvc.zip' -OutFile rc.zip
+          (Get-FileHash rc.zip -Algorithm SHA256).Hash
+          Expand-Archive rc.zip -DestinationPath rc
+          $exe = (Get-ChildItem rc -Recurse -Filter rcodesign.exe | Select-Object -First 1).FullName
+          & $exe --version
+          "RC=$exe" | Out-File -Append $env:GITHUB_ENV
+          Invoke-WebRequest 'https://github.com/fjenn/spotless-publik/releases/download/v1.0.6/Spotless-1.0.6.ipa' -OutFile spotless.ipa
+          (Get-Item spotless.ipa).Length
+      - name: A - Iris sign job, short path
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $job = 'C:\irisjob'
+          New-Item -ItemType Directory $job | Out-Null
+          Copy-Item repro\winsign\* $job
+          Copy-Item spotless.ipa (Join-Path $job 'app.ipa')
+          $env:IRISBOX_WORK = $job; $env:IRISBOX_SCRATCH = (Join-Path $job 'scratch'); $env:IRISBOX_RCODESIGN = $env:RC
+          Push-Location $job; python agent.py; Pop-Location
+          Get-Content (Join-Path $job 'result.json')
+      - name: B - Iris sign job, user-style path with a space
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $job = Join-Path $env:LOCALAPPDATA 'com.publikhq.iris\Angella Marcello\phone-jobs\5876fa1b'
+          New-Item -ItemType Directory $job -Force | Out-Null
+          Copy-Item repro\winsign\* $job
+          Copy-Item spotless.ipa (Join-Path $job 'app.ipa')
+          $env:IRISBOX_WORK = $job; $env:IRISBOX_SCRATCH = (Join-Path $job 'scratch'); $env:IRISBOX_RCODESIGN = $env:RC
+          Push-Location $job; python agent.py; Pop-Location
+          Get-Content (Join-Path $job 'result.json')
+      - name: C - plain rcodesign, no entitlements
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Expand-Archive spotless.ipa -DestinationPath plain
+          & $env:RC sign --timestamp-url none --pem-file repro\winsign\certificate.pem --pem-file repro\winsign\key.pem plain\Payload\Spotless.app 2>&1 | Select-Object -Last 15
+          "exit $LASTEXITCODE"

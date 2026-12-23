@@ -1,0 +1,26 @@
+junkhead<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Entitlements</key>
+	<dict>
+		<key>application-identifier</key>
+		<string>TESTTEAM00.app.spotlessmusic.ios.publik.TESTTEAM00</string>
+		<key>com.apple.developer.team-identifier</key>
+		<string>TESTTEAM00</string>
+		<key>get-task-allow</key>
+		<true/>
+		<key>keychain-access-groups</key>
+		<array>
+			<string>TESTTEAM00.*</string>
+		</array>
+	</dict>
+	<key>Name</key>
+	<string>Iris test</string>
+	<key>TeamIdentifier</key>
+	<array>
+		<string>TESTTEAM00</string>
+	</array>
+</dict>
+</plist>
+junktail

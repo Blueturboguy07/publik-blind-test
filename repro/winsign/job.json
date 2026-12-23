@@ -1,0 +1,1 @@
+{"action": "sign", "ipa": "app.ipa", "identityPem": ["certificate.pem", "key.pem"], "profiles": ["profile.mobileprovision"], "bundleIdMap": {"app.spotlessmusic.ios.publik": "app.spotlessmusic.ios.publik.TESTTEAM00"}, "debug": true, "keepSignedApp": true}
